@@ -100,9 +100,20 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
     if (table === 'products' && !String(req.body.image_url || '').trim()) {
       return res.status(400).json({ error: 'A product image is required' })
     }
+    let generatedSku: string | undefined
+    if (table === 'products' && !String(req.body.sku || '').trim()) {
+      do {
+        generatedSku = `SKU-${randomUUID().slice(0, 8).toUpperCase()}`
+      } while (db.prepare('SELECT id FROM products WHERE sku = ?').get(generatedSku))
+      if (!keys.includes('sku')) keys.push('sku')
+    }
     const cols = keys.join(', ')
     const placeholders = keys.map(() => '?').join(', ')
-    const values = keys.map((key) => ['customer_id', 'supplier_id'].includes(key) && req.body[key] === '' ? null : req.body[key])
+    const values = keys.map((key) => key === 'sku' && generatedSku
+      ? generatedSku
+      : ['customer_id', 'supplier_id'].includes(key) && req.body[key] === ''
+        ? null
+        : req.body[key])
     const result = db.prepare(`INSERT INTO ${table} (${cols}) VALUES (${placeholders})`).run(...values)
     res.status(201).json(db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(result.lastInsertRowid))
   })
@@ -117,7 +128,7 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
         return res.status(400).json({ error: 'A product image is required' })
       }
     }
-    const values = keys.map((key) => ['customer_id', 'supplier_id'].includes(key) && req.body[key] === '' ? null : req.body[key])
+    const values = keys.map((key) => (['customer_id', 'supplier_id'].includes(key) || (table === 'products' && key === 'sku')) && req.body[key] === '' ? null : req.body[key])
     db.prepare(`UPDATE ${table} SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`).run(...values, req.params.id)
     const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(req.params.id)
     if (!row) return res.status(404).json({ error: 'Record not found' })
@@ -167,6 +178,107 @@ app.get('/api/dashboard', (_req, res) => {
         + COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
           FROM invoices), 0) value
     `),
+  })
+})
+
+app.get('/api/reports', (req, res) => {
+  const from = String(req.query.from || '')
+  const to = String(req.query.to || '')
+  const validDate = (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+    const parsed = new Date(`${value}T00:00:00.000Z`)
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+  }
+  if (!validDate(from) || !validDate(to) || from > to) {
+    return res.status(400).json({ error: 'Choose a valid date range' })
+  }
+
+  const periodDays = Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1
+  if (periodDays > 366) return res.status(400).json({ error: 'Report date ranges cannot exceed 366 days' })
+
+  const previousTo = new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
+  const previousFrom = new Date(Date.parse(`${previousTo}T00:00:00Z`) - (periodDays - 1) * 86_400_000).toISOString().slice(0, 10)
+  const sales = db.prepare(`
+    SELECT COUNT(*) AS invoice_count,
+      COALESCE(SUM(total), 0) AS revenue,
+      COALESCE(SUM(paid), 0) AS collected,
+      COALESCE(AVG(total), 0) AS average_sale
+    FROM invoices
+    WHERE date(created_at) BETWEEN ? AND ?
+  `).get(from, to) as { invoice_count: number; revenue: number; collected: number; average_sale: number }
+  const previous = db.prepare(`
+    SELECT COALESCE(SUM(total), 0) AS revenue
+    FROM invoices
+    WHERE date(created_at) BETWEEN ? AND ?
+  `).get(previousFrom, previousTo) as { revenue: number }
+  const dailyRows = db.prepare(`
+    SELECT date(created_at) AS date,
+      COUNT(*) AS invoice_count,
+      COALESCE(SUM(total), 0) AS revenue,
+      COALESCE(SUM(paid), 0) AS collected
+    FROM invoices
+    WHERE date(created_at) BETWEEN ? AND ?
+    GROUP BY date(created_at)
+    ORDER BY date(created_at)
+  `).all(from, to) as { date: string; invoice_count: number; revenue: number; collected: number }[]
+  const dailyByDate = new Map(dailyRows.map((row) => [row.date, row]))
+  const salesByDay = Array.from({ length: periodDays }, (_, index) => {
+    const date = new Date(Date.parse(`${from}T00:00:00Z`) + index * 86_400_000).toISOString().slice(0, 10)
+    return dailyByDate.get(date) || { date, invoice_count: 0, revenue: 0, collected: 0 }
+  })
+  const outstanding = db.prepare(`
+    SELECT
+      COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
+        FROM orders WHERE status NOT IN ('Completed', 'Cancelled')), 0)
+      + COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
+        FROM invoices), 0) AS total
+  `).get() as { total: number }
+  const operations = db.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM orders WHERE status NOT IN ('Completed', 'Cancelled')) AS open_orders,
+      (SELECT COUNT(*) FROM appointments WHERE appointment_date BETWEEN ? AND ? AND status NOT IN ('Cancelled')) AS appointments,
+      (SELECT COUNT(*) FROM products WHERE stock <= reorder_level AND status = 'active') AS low_stock_products,
+      (SELECT COALESCE(SUM(stock * cost_price), 0) FROM products WHERE status = 'active') AS inventory_cost_value
+  `).get(from, to) as { open_orders: number; appointments: number; low_stock_products: number; inventory_cost_value: number }
+
+  const topProducts = db.prepare(`
+    SELECT ii.description, COALESCE(SUM(ii.quantity), 0) AS units_sold,
+      COALESCE(SUM(ii.quantity * ii.unit_price), 0) AS revenue
+    FROM invoice_items ii
+    JOIN invoices i ON i.id = ii.invoice_id
+    WHERE date(i.created_at) BETWEEN ? AND ?
+    GROUP BY ii.description
+    ORDER BY units_sold DESC, revenue DESC
+    LIMIT 10
+  `).all(from, to)
+  const paymentStatuses = db.prepare(`
+    SELECT status, COUNT(*) AS invoice_count, COALESCE(SUM(total), 0) AS total
+    FROM invoices
+    WHERE date(created_at) BETWEEN ? AND ?
+    GROUP BY status
+    ORDER BY total DESC
+  `).all(from, to)
+  const topCustomers = db.prepare(`
+    SELECT c.name, COUNT(i.id) AS invoice_count, COALESCE(SUM(i.total), 0) AS revenue
+    FROM invoices i
+    JOIN customers c ON c.id = i.customer_id
+    WHERE date(i.created_at) BETWEEN ? AND ?
+    GROUP BY c.id
+    ORDER BY revenue DESC
+    LIMIT 5
+  `).all(from, to)
+
+  res.json({
+    from,
+    to,
+    sales,
+    previous_revenue: previous.revenue,
+    outstanding: outstanding.total,
+    operations,
+    sales_by_day: salesByDay,
+    top_products: topProducts,
+    payment_statuses: paymentStatuses,
+    top_customers: topCustomers,
   })
 })
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { LayoutDashboard, ShoppingCart, Package, Users, Eye, ClipboardList, CalendarDays, WalletCards, Truck, BarChart3, ShieldCheck, Bell, Settings, Search, Plus, Moon, Sun, LogOut, Menu, X, TrendingUp, AlertTriangle, Printer, RotateCcw } from 'lucide-react'
+import { LayoutDashboard, ShoppingCart, Package, Users, Eye, ClipboardList, CalendarDays, WalletCards, Truck, BarChart3, ShieldCheck, Bell, Settings, Search, Plus, Moon, Sun, LogOut, Menu, X, TrendingUp, AlertTriangle, Printer, RotateCcw, FileDown } from 'lucide-react'
 import './App.css'
 
 type Data = Record<string, any>
@@ -58,6 +58,15 @@ function printDate(value:string) {
   const parsed=new Date(value.includes('T')?value:`${value.replace(' ','T')}Z`)
   return Number.isNaN(parsed.getTime())?value:parsed.toLocaleString()
 }
+
+function localDate(date:Date) {
+  return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`
+}
+
+const reportToday=localDate(new Date())
+const reportStartDate=new Date(`${reportToday}T00:00:00`)
+reportStartDate.setDate(reportStartDate.getDate()-29)
+const reportDefaultFrom=localDate(reportStartDate)
 
 function PrintDialog({type,data,onClose}:{type:'invoice'|'prescription';data:Data;onClose:()=>void}) {
   const money=(value:number)=>`LKR ${Number(value||0).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2})}`
@@ -216,7 +225,7 @@ function Collection({name}:{name:string}) {
     {error&&<div className="alert" role="alert">{error}</div>}
     <div className="toolbar"><div className="search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>e.key==='Enter'&&load(search)} placeholder={`Search ${c.title.toLowerCase()}...`}/></div></div>
     <div className="panel table-panel"><table><thead><tr>{name==='Products'&&<th>Image</th>}{c.fields.slice(0,5).map(f=><th key={f.key}>{f.label}</th>)}<th></th></tr></thead><tbody>{rows.map(r=><tr key={r.id}>{name==='Products'&&<td>{r.image_url?<img className="product-thumb" src={r.image_url} alt={r.name} loading="lazy"/>:<div className="product-thumb placeholder" aria-label="Image required"><Package size={18}/></div>}</td>}{c.fields.slice(0,5).map(f=><td key={f.key}>{r[f.key]??'—'}</td>)}<td className="row-actions">{name==='Prescriptions'&&<button onClick={()=>printPrescription(r.id)}><Printer size={14}/> Print</button>}<button onClick={()=>openEditor(r)}>Edit</button><button className="danger-link" onClick={()=>remove(r.id)}>Delete</button></td></tr>)}</tbody></table>{!rows.length&&<div className="empty-inline">No records found.</div>}</div>
-    {open&&<div className="modal-backdrop" onMouseDown={closeEditor}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{editing?'Edit':'Add'} {c.title}</h2><button className="icon-button" onClick={closeEditor}><X size={18}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}<form id="collection-form" onSubmit={submit} className="form-grid">{c.fields.map(f=>f.options?<label key={f.key}>{f.label}<select name={f.key} defaultValue={editing?.[f.key]||f.options[0]}>{f.options.map(o=><option key={o}>{o}</option>)}</select></label>:<label key={f.key}>{f.label}<input name={f.key} type={f.type||'text'} defaultValue={editing?.[f.key]||''}/></label>)}{name==='Products'&&<div className="product-image-field"><div className="product-image-preview">{imagePreview?<img src={imagePreview} alt="Product preview"/>:<Package size={28}/>}</div><label>Product image (required)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){setError('Image must be 5 MB or smaller.');e.currentTarget.value='';return}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){setError('Choose a JPEG, PNG, or WebP image.');e.currentTarget.value='';return}setError('');setImageFile(file);updateImagePreview(URL.createObjectURL(file))}}/></label><small>JPEG, PNG, or WebP; maximum size 5 MB.</small></div>}</form><div className="modal-actions"><button type="button" className="secondary" onClick={closeEditor}>Cancel</button><button type="submit" className="primary" form="collection-form">{editing?'Save changes':'Create record'}</button></div></div></div>}
+    {open&&<div className="modal-backdrop" onMouseDown={closeEditor}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{editing?'Edit':'Add'} {c.title}</h2><button className="icon-button" onClick={closeEditor}><X size={18}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}<form id="collection-form" onSubmit={submit} className="form-grid">{c.fields.map(f=>f.options?<label key={f.key}>{f.label}<select name={f.key} defaultValue={editing?.[f.key]||f.options[0]}>{f.options.map(o=><option key={o}>{o}</option>)}</select></label>:<label key={f.key}>{f.label}{name==='Products'&&f.key==='sku'&&<small className="field-hint">Leave blank to generate a SKU automatically.</small>}<input name={f.key} type={f.type||'text'} defaultValue={editing?.[f.key]||''}/></label>)}{name==='Products'&&<div className="product-image-field"><div className="product-image-preview">{imagePreview?<img src={imagePreview} alt="Product preview"/>:<Package size={28}/>}</div><label>Product image (required)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){setError('Image must be 5 MB or smaller.');e.currentTarget.value='';return}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){setError('Choose a JPEG, PNG, or WebP image.');e.currentTarget.value='';return}setError('');setImageFile(file);updateImagePreview(URL.createObjectURL(file))}}/></label><small>JPEG, PNG, or WebP; maximum size 5 MB.</small></div>}</form><div className="modal-actions"><button type="button" className="secondary" onClick={closeEditor}>Cancel</button><button type="submit" className="primary" form="collection-form">{editing?'Save changes':'Create record'}</button></div></div></div>}
     {prescriptionToPrint&&<PrintDialog type="prescription" data={prescriptionToPrint} onClose={()=>setPrescriptionToPrint(null)}/>}
   </div>
 }
@@ -280,12 +289,110 @@ function InvoicesPage() {
   </div>{invoiceToPrint&&<PrintDialog type="invoice" data={invoiceToPrint} onClose={()=>setInvoiceToPrint(null)}/>}</>
 }
 
+function ReportsPage() {
+  const [from,setFrom]=useState(reportDefaultFrom);const [to,setTo]=useState(reportToday)
+  const [report,setReport]=useState<Data|null>(null);const [requestError,setRequestError]=useState<{range:string;message:string}|null>(null)
+  const money=(value:number)=>`LKR ${Number(value||0).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2})}`
+  const rangeKey=`${from}:${to}`
+  const invalidRange=!from||!to||from>to
+  const loading=!report||report.from!==from||report.to!==to
+  const error=invalidRange?'Select a valid date range.':requestError?.range===rangeKey?requestError.message:''
+  useEffect(()=>{
+    if(!from||!to||from>to)return
+    let active=true
+    api(`/api/reports?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
+      .then(result=>{if(active)setReport(result)})
+      .catch(e=>{if(active)setRequestError({range:rangeKey,message:e.message})})
+    return ()=>{active=false}
+  },[from,to,rangeKey])
+  function setPreset(days:number){
+    const end=new Date();const start=new Date(end.getTime()-(days-1)*86_400_000)
+    setFrom(localDate(start));setTo(localDate(end))
+  }
+  function exportCsv(){
+    if(!report)return
+    const csvCell=(value:unknown)=>`"${String(value??'').replaceAll('"','""')}"`
+    const lines=[
+      ['Report period',report.from,report.to],
+      ['Sales summary','Invoices',report.sales.invoice_count,'Revenue',report.sales.revenue,'Collected',report.sales.collected,'Average sale',report.sales.average_sale],
+      [],
+      ['Daily sales'],
+      ['Date','Invoices','Revenue','Collected'],
+      ...report.sales_by_day.map((day:Data)=>[day.date,day.invoice_count,day.revenue,day.collected]),
+      [],
+      ['Top products'],
+      ['Product','Units sold','Line revenue'],
+      ...report.top_products.map((item:Data)=>[item.description,item.units_sold,item.revenue]),
+      [],
+      ['Top customers'],
+      ['Customer','Invoices','Revenue'],
+      ...report.top_customers.map((item:Data)=>[item.name,item.invoice_count,item.revenue]),
+    ]
+    const csv=lines.map((row:unknown[])=>row.map(csvCell).join(',')).join('\r\n')
+    const url=URL.createObjectURL(new Blob([`\uFEFF${csv}`],{type:'text/csv;charset=utf-8'}))
+    const link=document.createElement('a');link.href=url;link.download=`optical-report-${report.from}-to-${report.to}.csv`;link.click();URL.revokeObjectURL(url)
+  }
+  const daily:Data[]=report?.sales_by_day||[]
+  const chartWidth=760;const chartHeight=220;const chartTop=20;const chartBottom=chartHeight-34
+  const maxRevenue=Math.max(1,...daily.map(day=>Number(day.revenue)))
+  const chartLabelIndexes=[...new Set([0,Math.floor((daily.length-1)/2),daily.length-1])]
+  const chartPoints=daily.map((day,index)=>{
+    const x=daily.length<2?chartWidth/2:20+index*(chartWidth-40)/(daily.length-1)
+    const y=chartBottom-(Number(day.revenue)/maxRevenue)*(chartBottom-chartTop)
+    return `${x},${y}`
+  }).join(' ')
+  const revenueChange=report&&Number(report.previous_revenue)>0
+    ?(Number(report.sales.revenue)-Number(report.previous_revenue))/Number(report.previous_revenue)*100
+    :Number(report?.sales.revenue)>0?null:0
+  return <div className="page reports-page">
+    <div className="page-heading"><div><p className="eyebrow">Business intelligence</p><h1>Reports</h1><p className="muted">Sales, collections, and operational performance.</p></div><button className="secondary" onClick={exportCsv} disabled={!report||loading}><FileDown size={17}/>Export CSV</button></div>
+    <section className="panel report-filters">
+      <div className="report-date-fields"><label>From<input type="date" value={from} max={to||reportToday} onChange={e=>setFrom(e.target.value)}/></label><label>To<input type="date" value={to} min={from} max={reportToday} onChange={e=>setTo(e.target.value)}/></label></div>
+      <div className="report-presets"><button className="secondary" onClick={()=>setPreset(7)}>7 days</button><button className="secondary" onClick={()=>setPreset(30)}>30 days</button><button className="secondary" onClick={()=>setPreset(90)}>90 days</button></div>
+      <span className="report-period-note">Sales are compared with the immediately previous period of the same length.</span>
+    </section>
+    {error&&<div className="alert" role="alert">{error}</div>}
+    {loading&&!report?<div className="loading">Loading reports…</div>:report&&<>
+      {loading&&<p className="report-refreshing" role="status">Updating report…</p>}
+      <section className="report-metrics">
+        <article className="report-metric panel"><span>Revenue</span><strong>{money(report.sales.revenue)}</strong><small className={revenueChange!==null&&revenueChange<0?'negative':'positive'}>{revenueChange===null?'New sales':`${revenueChange>=0?'+':''}${revenueChange.toFixed(1)}%`} vs previous period</small></article>
+        <article className="report-metric panel"><span>Invoices</span><strong>{report.sales.invoice_count}</strong><small>Average sale {money(report.sales.average_sale)}</small></article>
+        <article className="report-metric panel"><span>Collected</span><strong>{money(report.sales.collected)}</strong><small>{Number(report.sales.revenue)>0?`${(Number(report.sales.collected)/Number(report.sales.revenue)*100).toFixed(1)}% of sales collected`:'No sales in range'}</small></article>
+        <article className="report-metric panel"><span>Current receivables</span><strong>{money(report.outstanding)}</strong><small>Across all open invoices and orders</small></article>
+      </section>
+      <section className="report-grid">
+        <article className="panel report-chart-panel"><div className="panel-head"><div><p className="eyebrow">Sales trend</p><h3>Daily revenue</h3></div><TrendingUp size={19}/></div>
+          <div className="report-chart-wrap"><svg className="sales-chart" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={`Daily revenue from ${from} through ${to}`}>
+            {[0,1,2,3].map(step=>{const y=chartTop+step*(chartBottom-chartTop)/3;return <g key={step}><line x1="20" x2={chartWidth-20} y1={y} y2={y} className="chart-grid-line"/><text x="0" y={y+4} className="chart-axis-label">{money(maxRevenue*(1-step/3)).replace('LKR ','')}</text></g>})}
+            {chartPoints&&<polyline points={chartPoints} className="chart-line"/>}
+            {chartLabelIndexes.map(index=><text key={daily[index]?.date||index} x={daily.length<2?chartWidth/2:20+index*(chartWidth-40)/(daily.length-1)} y={chartHeight-6} textAnchor="middle" className="chart-axis-label">{daily[index]?.date.slice(5)}</text>)}
+          </svg></div>
+        </article>
+        <article className="panel report-ops-panel"><div className="panel-head"><div><p className="eyebrow">Operations</p><h3>Current snapshot</h3></div><Package size={19}/></div>
+          <div className="report-ops-list"><div><span>Open orders</span><strong>{report.operations.open_orders}</strong></div><div><span>Appointments in range</span><strong>{report.operations.appointments}</strong></div><div><span>Products at/below reorder</span><strong>{report.operations.low_stock_products}</strong></div><div><span>Inventory cost value</span><strong>{money(report.operations.inventory_cost_value)}</strong></div></div>
+        </article>
+      </section>
+      <section className="report-grid report-detail-grid">
+        <article className="panel report-table-panel"><div className="panel-head"><div><p className="eyebrow">Product performance</p><h3>Top products</h3></div></div>
+          {report.top_products.length?<table><thead><tr><th>Product</th><th>Units</th><th>Line revenue</th></tr></thead><tbody>{report.top_products.map((item:Data)=><tr key={item.description}><td>{item.description}</td><td>{item.units_sold}</td><td>{money(item.revenue)}</td></tr>)}</tbody></table>:<div className="empty-inline">No product sales in this period.</div>}
+        </article>
+        <article className="panel report-table-panel"><div className="panel-head"><div><p className="eyebrow">Collections</p><h3>Payment status</h3></div></div>
+          {report.payment_statuses.length?<table><thead><tr><th>Status</th><th>Invoices</th><th>Total</th></tr></thead><tbody>{report.payment_statuses.map((item:Data)=><tr key={item.status}><td>{item.status}</td><td>{item.invoice_count}</td><td>{money(item.total)}</td></tr>)}</tbody></table>:<div className="empty-inline">No invoices in this period.</div>}
+        </article>
+        <article className="panel report-table-panel"><div className="panel-head"><div><p className="eyebrow">Customer insights</p><h3>Top customers</h3></div></div>
+          {report.top_customers.length?<table><thead><tr><th>Customer</th><th>Invoices</th><th>Revenue</th></tr></thead><tbody>{report.top_customers.map((item:Data)=><tr key={item.name}><td>{item.name}</td><td>{item.invoice_count}</td><td>{money(item.revenue)}</td></tr>)}</tbody></table>:<div className="empty-inline">No named customer sales in this period.</div>}
+        </article>
+      </section>
+    </>}
+  </div>
+}
+
 function SimplePage({name}:{name:string}) {
   const [rows,setRows]=useState<Data[]>([])
   const [error,setError]=useState('')
   useEffect(()=>{
     let active=true
-    const endpoints:Record<string,string>={Finance:'invoices','Eye Care':'prescriptions',Reports:'invoices',Employees:'users'}
+    const endpoints:Record<string,string>={Finance:'invoices','Eye Care':'prescriptions',Employees:'users'}
     api(`/api/${endpoints[name]||'notifications'}`)
       .then(result=>{if(active){setRows(result);setError('')}})
       .catch(e=>{if(active)setError(e.message)})
@@ -328,7 +435,7 @@ function App(){
   function login(u:Data){localStorage.setItem('optical-user',JSON.stringify(u));setSession(u)}
   function logout(){localStorage.removeItem('optical-token');localStorage.removeItem('optical-user');setSession(null)}
   if(!session)return <Login onLogin={login}/>
-  const content=page==='Dashboard'?<Dashboard navigate={setPage}/>:page==='POS & Invoices'?<POS/>:page==='Finance'?<InvoicesPage/>:page==='Settings'?<SettingsPage isAdmin={session.role==='admin'}/>:configs[page]?<Collection name={page}/>:<SimplePage name={page}/>
+  const content=page==='Dashboard'?<Dashboard navigate={setPage}/>:page==='POS & Invoices'?<POS/>:page==='Finance'?<InvoicesPage/>:page==='Reports'?<ReportsPage/>:page==='Settings'?<SettingsPage isAdmin={session.role==='admin'}/>:configs[page]?<Collection name={page}/>:<SimplePage name={page}/>
   return <div className={dark?'app dark':'app'}><aside className={menu?'sidebar open':'sidebar'}><div className="brand"><img src="/hikkaduwa-optical-logo.png" alt="Hikkaduwa Optical"/></div><nav>{nav.map(([label,Icon])=>{const I=Icon;return <button key={label} className={page===label?'active':''} onClick={()=>{setPage(label);setMenu(false)}}><I size={18}/><span>{label}</span></button>})}</nav><div className="profile"><div className="avatar">{session.name?.[0]||'A'}</div><div><strong>{session.name}</strong><span>{session.role}</span></div><button className="icon-button" onClick={logout} title="Sign out"><LogOut size={17}/></button></div></aside>
     <main><header><button className="menu-button" onClick={()=>setMenu(true)}><Menu size={20}/></button><div className="top-search"><Search size={16}/><span>Search workspace</span><kbd>⌘ K</kbd></div><div className="header-actions"><button className="icon-button" onClick={()=>setDark(v=>!v)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button><button className="icon-button"><Bell size={18}/></button></div></header><div className="content">{content}</div></main>
   </div>
