@@ -66,16 +66,24 @@ function Login({onLogin}:{onLogin:(u:Data)=>void}) {
   return <div className="login-page"><form className="login-card" onSubmit={submit}>
     <img className="login-logo" src="/hikkaduwa-optical-logo.png" alt="Hikkaduwa Optical"/><h1>Hikkaduwa Optical</h1><p>Management Workspace</p>
     {error&&<div className="alert">{error}</div>}
-    <label>Email address<input name="email" type="email" defaultValue="admin@hikkaduwaoptical.lk" required/></label>
-    <label>Password<input name="password" type="password" defaultValue="Admin@123" required/></label>
+    <label>Email address<input name="email" type="email" required/></label>
+    <label>Password<input name="password" type="password" required/></label>
     <button className="primary">Sign in</button>
   </form></div>
 }
 
 function Dashboard({navigate}:{navigate:(p:string)=>void}) {
   const [data,setData]=useState<Data|null>(null)
-  useEffect(()=>{api('/api/dashboard').then(setData)},[])
+  const [error,setError]=useState('')
+  useEffect(()=>{
+    let active=true
+    api('/api/dashboard')
+      .then(result=>{if(active){setData(result);setError('')}})
+      .catch(e=>{if(active)setError(e.message)})
+    return ()=>{active=false}
+  },[])
   const money=(n:number)=>`LKR ${Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2})}`
+  if(error)return <div className="page"><div className="alert" role="alert">{error}</div></div>
   if(!data)return <div className="loading">Loading dashboard…</div>
   const cards=[
     ['Customers',data.customers,Users,'blue'],['Products',data.products,Package,'purple'],
@@ -91,50 +99,106 @@ function Dashboard({navigate}:{navigate:(p:string)=>void}) {
 }
 
 function Collection({name}:{name:string}) {
-  const c=configs[name];const [rows,setRows]=useState<Data[]>([]);const [search,setSearch]=useState('');const [open,setOpen]=useState(false);const [editing,setEditing]=useState<Data|null>(null)
-  async function load(q=''){setRows(await api(`/api/${c.endpoint}${q?`?search=${encodeURIComponent(q)}`:''}`))}
-  useEffect(()=>{load()},[name])
+  const c=configs[name];const endpoint=c.endpoint
+  const [rows,setRows]=useState<Data[]>([]);const [search,setSearch]=useState('');const [open,setOpen]=useState(false);const [editing,setEditing]=useState<Data|null>(null);const [error,setError]=useState('')
+  useEffect(()=>{
+    let active=true
+    api(`/api/${endpoint}`)
+      .then(result=>{if(active){setRows(result);setError('')}})
+      .catch(e=>{if(active)setError(e.message)})
+    return ()=>{active=false}
+  },[endpoint])
+  async function load(q=''){
+    try{setRows(await api(`/api/${endpoint}${q?`?search=${encodeURIComponent(q)}`:''}`));setError('')}
+    catch(e:any){setError(e.message)}
+  }
   async function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();const fd=new FormData(e.currentTarget);const body:Data={}
     c.fields.forEach(f=>body[f.key]=fd.get(f.key)??'')
-    await api(`/api/${c.endpoint}${editing?`/${editing.id}`:''}`,{method:editing?'PUT':'POST',body:JSON.stringify(body)})
-    setOpen(false);setEditing(null);load(search)
+    try{
+      await api(`/api/${endpoint}${editing?`/${editing.id}`:''}`,{method:editing?'PUT':'POST',body:JSON.stringify(body)})
+      setOpen(false);setEditing(null);await load(search)
+    }catch(e:any){setError(e.message)}
   }
-  async function remove(id:number){if(confirm('Delete this record?')){await api(`/api/${c.endpoint}/${id}`,{method:'DELETE'});load(search)}}
-  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Management</p><h1>{c.title}</h1></div><button className="primary" onClick={()=>{setEditing(null);setOpen(true)}}><Plus size={17}/>Add new</button></div>
+  async function remove(id:number){
+    if(confirm('Delete this record?')){
+      try{await api(`/api/${endpoint}/${id}`,{method:'DELETE'});await load(search)}
+      catch(e:any){setError(e.message)}
+    }
+  }
+  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Management</p><h1>{c.title}</h1></div><button className="primary" onClick={()=>{setError('');setEditing(null);setOpen(true)}}><Plus size={17}/>Add new</button></div>
+    {error&&<div className="alert" role="alert">{error}</div>}
     <div className="toolbar"><div className="search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>e.key==='Enter'&&load(search)} placeholder={`Search ${c.title.toLowerCase()}...`}/></div></div>
     <div className="panel table-panel"><table><thead><tr>{c.fields.slice(0,5).map(f=><th key={f.key}>{f.label}</th>)}<th></th></tr></thead><tbody>{rows.map(r=><tr key={r.id}>{c.fields.slice(0,5).map(f=><td key={f.key}>{r[f.key]??'—'}</td>)}<td className="row-actions"><button onClick={()=>{setEditing(r);setOpen(true)}}>Edit</button><button className="danger-link" onClick={()=>remove(r.id)}>Delete</button></td></tr>)}</tbody></table>{!rows.length&&<div className="empty-inline">No records found.</div>}</div>
-    {open&&<div className="modal-backdrop" onMouseDown={()=>setOpen(false)}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{editing?'Edit':'Add'} {c.title}</h2><button className="icon-button" onClick={()=>setOpen(false)}><X size={18}/></button></div><form onSubmit={submit} className="form-grid">{c.fields.map(f=>f.options?<label key={f.key}>{f.label}<select name={f.key} defaultValue={editing?.[f.key]||f.options[0]}>{f.options.map(o=><option key={o}>{o}</option>)}</select></label>:<label key={f.key}>{f.label}<input name={f.key} type={f.type||'text'} defaultValue={editing?.[f.key]||''}/></label>)}</form><div className="modal-actions"><button className="secondary" onClick={()=>setOpen(false)}>Cancel</button><button className="primary" form="" onClick={()=>{const form=document.querySelector('.modal form') as HTMLFormElement;form?.requestSubmit()}}>{editing?'Save changes':'Create record'}</button></div></div></div>}
+    {open&&<div className="modal-backdrop" onMouseDown={()=>setOpen(false)}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{editing?'Edit':'Add'} {c.title}</h2><button className="icon-button" onClick={()=>setOpen(false)}><X size={18}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}<form id="collection-form" onSubmit={submit} className="form-grid">{c.fields.map(f=>f.options?<label key={f.key}>{f.label}<select name={f.key} defaultValue={editing?.[f.key]||f.options[0]}>{f.options.map(o=><option key={o}>{o}</option>)}</select></label>:<label key={f.key}>{f.label}<input name={f.key} type={f.type||'text'} defaultValue={editing?.[f.key]||''}/></label>)}</form><div className="modal-actions"><button type="button" className="secondary" onClick={()=>setOpen(false)}>Cancel</button><button type="submit" className="primary" form="collection-form">{editing?'Save changes':'Create record'}</button></div></div></div>}
   </div>
 }
 
 function POS() {
-  const [products,setProducts]=useState<Data[]>([]);const [customers,setCustomers]=useState<Data[]>([]);const [cart,setCart]=useState<Data[]>([]);const [customer,setCustomer]=useState('');const [paid,setPaid]=useState(0);const [discount,setDiscount]=useState(0)
-  useEffect(()=>{api('/api/products').then(setProducts);api('/api/customers').then(setCustomers)},[])
+  const [products,setProducts]=useState<Data[]>([]);const [customers,setCustomers]=useState<Data[]>([]);const [cart,setCart]=useState<Data[]>([]);const [customer,setCustomer]=useState('');const [paid,setPaid]=useState(0);const [discount,setDiscount]=useState(0);const [error,setError]=useState('')
+  useEffect(()=>{
+    let active=true
+    Promise.all([api('/api/products'),api('/api/customers')])
+      .then(([productRows,customerRows])=>{
+        if(active){
+          setProducts(productRows.filter((p:Data)=>p.status==='active'&&Number(p.stock)>0))
+          setCustomers(customerRows)
+        }
+      })
+      .catch(e=>{if(active)setError(e.message)})
+    return ()=>{active=false}
+  },[])
   const subtotal=cart.reduce((s,i)=>s+Number(i.selling_price)*i.quantity,0);const total=subtotal-Number(discount)
-  async function checkout(){if(!cart.length)return;await api('/api/invoices',{method:'POST',body:JSON.stringify({customer_id:customer||null,discount,paid,items:cart.map(i=>({product_id:i.id,description:i.name,quantity:i.quantity,unit_price:i.selling_price}))})});setCart([]);setPaid(0);setDiscount(0)}
-  function add(p:Data){setCart(c=>{const found=c.find(i=>i.id===p.id);return found?c.map(i=>i.id===p.id?{...i,quantity:i.quantity+1}:i):[...c,{...p,quantity:1}]})}
+  async function checkout(){
+    if(!cart.length)return
+    try{
+      await api('/api/invoices',{method:'POST',body:JSON.stringify({customer_id:customer||null,discount,paid,items:cart.map(i=>({product_id:i.id,description:i.name,quantity:i.quantity,unit_price:i.selling_price}))})})
+      setCart([]);setPaid(0);setDiscount(0);setError('')
+    }catch(e:any){setError(e.message)}
+  }
+  function add(p:Data){
+    const current=cart.find(i=>i.id===p.id)
+    if(current&&current.quantity>=Number(p.stock)){setError(`Only ${p.stock} unit(s) of ${p.name} are in stock.`);return}
+    setError('')
+    setCart(c=>{const found=c.find(i=>i.id===p.id);return found?c.map(i=>i.id===p.id?{...i,quantity:i.quantity+1}:i):[...c,{...p,quantity:1}]})
+  }
   return <div className="page"><div className="page-heading"><div><p className="eyebrow">Point of sale</p><h1>New invoice</h1></div></div><div className="pos-layout"><div className="panel pos-products"><div className="toolbar"><div className="search"><Search size={17}/><input placeholder="Search products..."/></div></div><div className="product-grid">{products.map(p=><button className="product-card" key={p.id} onClick={()=>add(p)}><span>{p.category||'Optical'}</span><strong>{p.name}</strong><b>LKR {Number(p.selling_price).toFixed(2)}</b></button>)}</div>{!products.length&&<div className="empty-inline">Add products before creating a sale.</div>}</div>
-    <div className="panel cart"><h3>Current sale</h3><select value={customer} onChange={e=>setCustomer(e.target.value)}><option value="">Walk-in customer</option>{customers.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select><div className="cart-items">{cart.map(i=><div className="cart-row" key={i.id}><div><strong>{i.name}</strong><small>LKR {Number(i.selling_price).toFixed(2)}</small></div><div className="qty"><button onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:Math.max(1,x.quantity-1)}:x))}>−</button><span>{i.quantity}</span><button onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:x.quantity+1}:x))}>+</button></div></div>)}</div>
+    <div className="panel cart"><h3>Current sale</h3>{error&&<div className="alert" role="alert">{error}</div>}<select value={customer} onChange={e=>setCustomer(e.target.value)}><option value="">Walk-in customer</option>{customers.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select><div className="cart-items">{cart.map(i=><div className="cart-row" key={i.id}><div><strong>{i.name}</strong><small>LKR {Number(i.selling_price).toFixed(2)}</small></div><div className="qty"><button onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:Math.max(1,x.quantity-1)}:x))}>−</button><span>{i.quantity}</span><button disabled={i.quantity>=Number(i.stock)} onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:x.quantity+1}:x))}>+</button></div></div>)}</div>
     <div className="totals"><label>Discount<input type="number" value={discount} onChange={e=>setDiscount(Number(e.target.value))}/></label><label>Amount paid<input type="number" value={paid} onChange={e=>setPaid(Number(e.target.value))}/></label><div><span>Subtotal</span><strong>LKR {subtotal.toFixed(2)}</strong></div><div className="grand"><span>Total</span><strong>LKR {total.toFixed(2)}</strong></div></div><button className="primary checkout" onClick={checkout} disabled={!cart.length}>Complete sale</button></div></div></div>
 }
 
 function SimplePage({name}:{name:string}) {
   const [rows,setRows]=useState<Data[]>([])
+  const [error,setError]=useState('')
   useEffect(()=>{
+    let active=true
     const endpoints:Record<string,string>={Finance:'invoices','Eye Care':'prescriptions',Reports:'invoices',Employees:'users'}
-    api(`/api/${endpoints[name]||'notifications'}`).then(setRows).catch(()=>setRows([]))
+    api(`/api/${endpoints[name]||'notifications'}`)
+      .then(result=>{if(active){setRows(result);setError('')}})
+      .catch(e=>{if(active)setError(e.message)})
+    return ()=>{active=false}
   },[name])
   return <div className="page"><div className="page-heading"><div><p className="eyebrow">Workspace</p><h1>{name}</h1></div></div><div className="panel table-panel">
-    {rows.length?<table><thead><tr>{Object.keys(rows[0]).filter(k=>k!=='password_hash').slice(0,6).map(k=><th key={k}>{k.replaceAll('_',' ')}</th>)}</tr></thead><tbody>{rows.map(r=><tr key={r.id}>{Object.keys(rows[0]).filter(k=>k!=='password_hash').slice(0,6).map(k=><td key={k}>{String(r[k]??'—')}</td>)}</tr>)}</tbody></table>:<div className="empty-inline">No {name.toLowerCase()} data has been recorded yet.</div>}
+    {error?<div className="alert" role="alert">{error}</div>:rows.length?<table><thead><tr>{Object.keys(rows[0]).filter(k=>k!=='password_hash').slice(0,6).map(k=><th key={k}>{k.replaceAll('_',' ')}</th>)}</tr></thead><tbody>{rows.map(r=><tr key={r.id}>{Object.keys(rows[0]).filter(k=>k!=='password_hash').slice(0,6).map(k=><td key={k}>{String(r[k]??'—')}</td>)}</tr>)}</tbody></table>:<div className="empty-inline">No {name.toLowerCase()} data has been recorded yet.</div>}
   </div></div>
 }
 
 function SettingsPage(){
   const [values,setValues]=useState<Data>({})
-  useEffect(()=>{api('/api/settings').then(setValues)},[])
-  async function save(e:FormEvent){e.preventDefault();await api('/api/settings',{method:'PUT',body:JSON.stringify(values)})}
-  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Configuration</p><h1>Settings</h1></div></div><form className="panel settings-form" onSubmit={save}><label>Business name<input value={values.businessName||''} onChange={e=>setValues({...values,businessName:e.target.value})}/></label><label>Currency<input value={values.currency||'LKR'} onChange={e=>setValues({...values,currency:e.target.value})}/></label><button className="primary">Save settings</button></form></div>
+  const [error,setError]=useState('');const [saved,setSaved]=useState(false)
+  useEffect(()=>{
+    let active=true
+    api('/api/settings')
+      .then(result=>{if(active){setValues(result);setError('')}})
+      .catch(e=>{if(active)setError(e.message)})
+    return ()=>{active=false}
+  },[])
+  async function save(e:FormEvent){
+    e.preventDefault();setError('');setSaved(false)
+    try{await api('/api/settings',{method:'PUT',body:JSON.stringify(values)});setSaved(true)}
+    catch(e:any){setError(e.message)}
+  }
+  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Configuration</p><h1>Settings</h1></div></div>{error&&<div className="alert" role="alert">{error}</div>}{saved&&<p role="status">Settings saved.</p>}<form className="panel settings-form" onSubmit={save}><label>Business name<input value={values.businessName||''} onChange={e=>setValues({...values,businessName:e.target.value})}/></label><label>Currency<input value={values.currency||'LKR'} onChange={e=>setValues({...values,currency:e.target.value})}/></label><button className="primary">Save settings</button></form></div>
 }
 
 function App(){

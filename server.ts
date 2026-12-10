@@ -5,10 +5,14 @@ import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import path from 'node:path'
 import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
 
 const app = express()
 const port = Number(process.env.PORT || 4000)
 const jwtSecret = process.env.JWT_SECRET || 'development-only-change-before-production'
+if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET must be set in production')
+}
 app.use(cors())
 app.use(express.json({ limit: '5mb' }))
 
@@ -33,12 +37,18 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `)
 
-const admin = db.prepare('SELECT id FROM users WHERE email = ?').get('admin@hikkaduwaoptical.lk')
+const adminEmail = process.env.INITIAL_ADMIN_EMAIL || 'admin@hikkaduwaoptical.lk'
+const admin = db.prepare('SELECT id FROM users WHERE email = ?').get(adminEmail)
 if (!admin) {
+  const initialAdminPassword = process.env.INITIAL_ADMIN_PASSWORD
+    || (process.env.NODE_ENV === 'production' ? undefined : 'Admin@123')
+  if (!initialAdminPassword) {
+    throw new Error('Set INITIAL_ADMIN_PASSWORD before starting with a new production database')
+  }
   db.prepare('INSERT INTO users (name,email,password_hash,role) VALUES (?,?,?,?)').run(
     'Administrator',
-    'admin@hikkaduwaoptical.lk',
-    bcrypt.hashSync('Admin@123', 10),
+    adminEmail,
+    bcrypt.hashSync(initialAdminPassword, 10),
     'admin',
   )
   db.prepare('INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)').run('businessName', 'Hikkaduwa Optical')
@@ -81,13 +91,15 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
     if (!keys.length) return res.status(400).json({ error: 'No valid fields supplied' })
     const cols = keys.join(', ')
     const placeholders = keys.map(() => '?').join(', ')
-    const result = db.prepare(`INSERT INTO ${table} (${cols}) VALUES (${placeholders})`).run(...keys.map((key) => req.body[key]))
+    const values = keys.map((key) => ['customer_id', 'supplier_id'].includes(key) && req.body[key] === '' ? null : req.body[key])
+    const result = db.prepare(`INSERT INTO ${table} (${cols}) VALUES (${placeholders})`).run(...values)
     res.status(201).json(db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(result.lastInsertRowid))
   })
   app.put(`/api/${table}/:id`, (req, res) => {
     const keys = allowed.filter((key) => req.body[key] !== undefined)
     if (!keys.length) return res.status(400).json({ error: 'No valid fields supplied' })
-    db.prepare(`UPDATE ${table} SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((key) => req.body[key]), req.params.id)
+    const values = keys.map((key) => ['customer_id', 'supplier_id'].includes(key) && req.body[key] === '' ? null : req.body[key])
+    db.prepare(`UPDATE ${table} SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`).run(...values, req.params.id)
     const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(req.params.id)
     if (!row) return res.status(404).json({ error: 'Record not found' })
     res.json(row)
@@ -114,31 +126,122 @@ app.get('/api/dashboard', (_req, res) => {
   res.json({
     customers: scalar('SELECT COUNT(*) value FROM customers'),
     products: scalar('SELECT COUNT(*) value FROM products'),
-    orders: scalar("SELECT COUNT(*) value FROM orders WHERE status != 'Completed'"),
-    appointments: scalar(`SELECT COUNT(*) value FROM appointments WHERE appointment_date = '${today}'`),
+    orders: scalar("SELECT COUNT(*) value FROM orders WHERE status NOT IN ('Completed', 'Cancelled')"),
+    appointments: db.prepare('SELECT COUNT(*) value FROM appointments WHERE appointment_date = ?').get(today).value,
     lowStock: db.prepare('SELECT * FROM products WHERE stock <= reorder_level ORDER BY stock ASC LIMIT 8').all(),
-    salesToday: scalar("SELECT COALESCE(SUM(total),0) value FROM invoices WHERE substr(created_at,1,10) = '" + today + "'"),
-    outstanding: scalar("SELECT COALESCE(SUM(total-paid),0) value FROM orders"),
+    salesToday: db.prepare("SELECT COALESCE(SUM(total),0) value FROM invoices WHERE substr(created_at,1,10) = ?").get(today).value,
+    outstanding: scalar(`
+      SELECT
+        COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
+          FROM orders WHERE status NOT IN ('Completed', 'Cancelled')), 0)
+        + COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
+          FROM invoices), 0) value
+    `),
   })
 })
 
+class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+  }
+}
+
 app.post('/api/invoices', (req, res) => {
-  const { customer_id, items = [], discount = 0, tax = 0, paid = 0, payment_method = 'Cash' } = req.body
-  const subtotal = items.reduce((sum: number, item: any) => sum + Number(item.quantity) * Number(item.unit_price), 0)
-  const total = subtotal - Number(discount) + Number(tax)
-  const invoiceNumber = `INV-${Date.now().toString().slice(-8)}`
-  const transaction = db.transaction(() => {
-    const result = db.prepare('INSERT INTO invoices (invoice_number,customer_id,subtotal,discount,tax,total,paid,payment_method,status) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(invoiceNumber, customer_id || null, subtotal, discount, tax, total, paid, payment_method, paid >= total ? 'Paid' : 'Partial')
-    const invoiceId = Number(result.lastInsertRowid)
-    for (const item of items) {
-      db.prepare('INSERT INTO invoice_items (invoice_id,product_id,description,quantity,unit_price) VALUES (?,?,?,?,?)')
-        .run(invoiceId, item.product_id || null, item.description, item.quantity, item.unit_price)
-      if (item.product_id) db.prepare('UPDATE products SET stock = stock - ? WHERE id = ?').run(item.quantity, item.product_id)
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {}
+  const { customer_id, items = [], discount = 0, tax = 0, paid = 0, payment_method = 'Cash' } = body
+  if (!Array.isArray(items) || items.length === 0 || items.length > 100) {
+    return res.status(400).json({ error: 'A sale must contain between 1 and 100 items' })
+  }
+
+  const parseAmount = (value: unknown, label: string) => {
+    const amount = Number(value)
+    if (!Number.isFinite(amount) || amount < 0) throw new ApiError(`${label} must be a non-negative number`, 400)
+    return amount
+  }
+
+  try {
+    const customerId = customer_id === undefined || customer_id === null || customer_id === '' ? null : Number(customer_id)
+    if (customerId !== null && (!Number.isSafeInteger(customerId) || customerId <= 0)) {
+      throw new ApiError('Customer is invalid', 400)
     }
-    return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId)
-  })
-  res.status(201).json(transaction())
+    if (customerId !== null && !db.prepare('SELECT id FROM customers WHERE id = ?').get(customerId)) {
+      throw new ApiError('Customer not found', 400)
+    }
+
+    const discountAmount = parseAmount(discount, 'Discount')
+    const taxAmount = parseAmount(tax, 'Tax')
+    const paidAmount = parseAmount(paid, 'Amount paid')
+    const parsedItems = items.map((item: any) => {
+      if (!item || typeof item !== 'object') throw new ApiError('Sale item is invalid', 400)
+      const quantity = Number(item.quantity)
+      if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+        throw new ApiError('Item quantity must be a positive whole number', 400)
+      }
+      const productId = item.product_id === null || item.product_id === '' || item.product_id === undefined
+        ? null
+        : Number(item.product_id)
+      if (productId !== null && (!Number.isSafeInteger(productId) || productId <= 0)) {
+        throw new ApiError('Product is invalid', 400)
+      }
+      const description = String(item.description || '').trim()
+      if (productId === null && !description) throw new ApiError('Custom items need a description', 400)
+      const unitPrice = productId === null ? parseAmount(item.unit_price, 'Item price') : 0
+      return { productId, description, quantity, unitPrice }
+    })
+
+    const transaction = db.transaction(() => {
+      let subtotal = 0
+      const quantities = new Map<number, number>()
+      const resolvedItems = parsedItems.map((item) => {
+        if (item.productId === null) {
+          subtotal += item.quantity * item.unitPrice
+          return item
+        }
+
+        const product = db.prepare('SELECT id, name, selling_price, stock, status FROM products WHERE id = ?').get(item.productId) as
+          | { id: number; name: string; selling_price: number; stock: number; status: string }
+          | undefined
+        if (!product) throw new ApiError(`Product ${item.productId} not found`, 400)
+        if (product.status !== 'active') throw new ApiError(`${product.name} is not active`, 409)
+
+        const totalQuantity = (quantities.get(product.id) || 0) + item.quantity
+        quantities.set(product.id, totalQuantity)
+        if (totalQuantity > product.stock) throw new ApiError(`Insufficient stock for ${product.name}`, 409)
+
+        const unitPrice = parseAmount(product.selling_price, `${product.name} price`)
+        subtotal += item.quantity * unitPrice
+        return { ...item, description: product.name, unitPrice }
+      })
+
+      const total = subtotal - discountAmount + taxAmount
+      if (!Number.isFinite(subtotal) || !Number.isFinite(total)) {
+        throw new ApiError('Sale amounts exceed the supported range', 400)
+      }
+      if (discountAmount > subtotal + taxAmount) throw new ApiError('Discount cannot exceed the sale amount', 400)
+      if (paidAmount > total) throw new ApiError('Amount paid cannot exceed the invoice total', 400)
+
+      for (const [productId, quantity] of quantities) {
+        const result = db.prepare('UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ? AND status = ?')
+          .run(quantity, productId, quantity, 'active')
+        if (!result.changes) throw new ApiError('Stock changed during checkout; refresh and try again', 409)
+      }
+
+      const invoiceNumber = `INV-${randomUUID().toUpperCase()}`
+      const status = paidAmount >= total ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid'
+      const result = db.prepare('INSERT INTO invoices (invoice_number,customer_id,subtotal,discount,tax,total,paid,payment_method,status) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(invoiceNumber, customerId, subtotal, discountAmount, taxAmount, total, paidAmount, String(payment_method || 'Cash'), status)
+      const invoiceId = Number(result.lastInsertRowid)
+      for (const item of resolvedItems) {
+        db.prepare('INSERT INTO invoice_items (invoice_id,product_id,description,quantity,unit_price) VALUES (?,?,?,?,?)')
+          .run(invoiceId, item.productId, item.description, item.quantity, item.unitPrice)
+      }
+      return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId)
+    })
+    res.status(201).json(transaction())
+  } catch (error) {
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    throw error
+  }
 })
 app.get('/api/invoices', (_req, res) => {
   res.json(db.prepare('SELECT i.*, c.name AS customer_name FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ORDER BY i.id DESC LIMIT 500').all())

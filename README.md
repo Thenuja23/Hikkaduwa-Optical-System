@@ -17,7 +17,9 @@ npm run dev
 - Email: `admin@hikkaduwaoptical.lk`
 - Password: `Admin@123`
 
-Change this password and set `JWT_SECRET` before production use.
+These default credentials are for local development only and are seeded on a fresh non-production database. The login form does not prefill the password.
+
+For production, set a strong `JWT_SECRET` and `INITIAL_ADMIN_PASSWORD` before starting with a new database. `INITIAL_ADMIN_EMAIL` can override the default administrator email. Production startup fails if `JWT_SECRET` is missing or a new database has no configured initial administrator password. The initial password is used only when creating the first administrator; change it after setup.
 
 ## Features
 
