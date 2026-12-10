@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { LayoutDashboard, ShoppingCart, Package, Users, Eye, ClipboardList, CalendarDays, WalletCards, Truck, BarChart3, ShieldCheck, Bell, Settings, Search, Plus, Moon, Sun, LogOut, Menu, X, TrendingUp, AlertTriangle } from 'lucide-react'
 import './App.css'
@@ -101,6 +101,17 @@ function Dashboard({navigate}:{navigate:(p:string)=>void}) {
 function Collection({name}:{name:string}) {
   const c=configs[name];const endpoint=c.endpoint
   const [rows,setRows]=useState<Data[]>([]);const [search,setSearch]=useState('');const [open,setOpen]=useState(false);const [editing,setEditing]=useState<Data|null>(null);const [error,setError]=useState('')
+  const [imageFile,setImageFile]=useState<File|null>(null);const [imageUrl,setImageUrl]=useState('');const [imagePreview,setImagePreview]=useState('')
+  const imagePreviewRef=useRef('')
+  function updateImagePreview(url:string){
+    if(imagePreviewRef.current.startsWith('blob:'))URL.revokeObjectURL(imagePreviewRef.current)
+    imagePreviewRef.current=url;setImagePreview(url)
+  }
+  useEffect(()=>()=>{if(imagePreviewRef.current.startsWith('blob:'))URL.revokeObjectURL(imagePreviewRef.current)},[])
+  function openEditor(row:Data|null=null){
+    setError('');setEditing(row);setImageFile(null);setImageUrl(row?.image_url||'');updateImagePreview(row?.image_url||'');setOpen(true)
+  }
+  function closeEditor(){setOpen(false);setImageFile(null);setImageUrl('');updateImagePreview('')}
   useEffect(()=>{
     let active=true
     api(`/api/${endpoint}`)
@@ -115,9 +126,18 @@ function Collection({name}:{name:string}) {
   async function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();const fd=new FormData(e.currentTarget);const body:Data={}
     c.fields.forEach(f=>body[f.key]=fd.get(f.key)??'')
+    if(name==='Products'){
+      if(imageFile){
+        try{
+          const uploaded=await api('/api/product-images',{method:'POST',headers:{'Content-Type':imageFile.type},body:imageFile})
+          body.image_url=uploaded.image_url
+        }catch(e:any){setError(e.message);return}
+      }else if(imageUrl){body.image_url=imageUrl}
+      else{setError('Upload a product image before saving.');return}
+    }
     try{
       await api(`/api/${endpoint}${editing?`/${editing.id}`:''}`,{method:editing?'PUT':'POST',body:JSON.stringify(body)})
-      setOpen(false);setEditing(null);await load(search)
+      closeEditor();setEditing(null);await load(search)
     }catch(e:any){setError(e.message)}
   }
   async function remove(id:number){
@@ -126,11 +146,11 @@ function Collection({name}:{name:string}) {
       catch(e:any){setError(e.message)}
     }
   }
-  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Management</p><h1>{c.title}</h1></div><button className="primary" onClick={()=>{setError('');setEditing(null);setOpen(true)}}><Plus size={17}/>Add new</button></div>
+  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Management</p><h1>{c.title}</h1></div><button className="primary" onClick={()=>openEditor()}><Plus size={17}/>Add new</button></div>
     {error&&<div className="alert" role="alert">{error}</div>}
     <div className="toolbar"><div className="search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>e.key==='Enter'&&load(search)} placeholder={`Search ${c.title.toLowerCase()}...`}/></div></div>
-    <div className="panel table-panel"><table><thead><tr>{c.fields.slice(0,5).map(f=><th key={f.key}>{f.label}</th>)}<th></th></tr></thead><tbody>{rows.map(r=><tr key={r.id}>{c.fields.slice(0,5).map(f=><td key={f.key}>{r[f.key]??'—'}</td>)}<td className="row-actions"><button onClick={()=>{setEditing(r);setOpen(true)}}>Edit</button><button className="danger-link" onClick={()=>remove(r.id)}>Delete</button></td></tr>)}</tbody></table>{!rows.length&&<div className="empty-inline">No records found.</div>}</div>
-    {open&&<div className="modal-backdrop" onMouseDown={()=>setOpen(false)}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{editing?'Edit':'Add'} {c.title}</h2><button className="icon-button" onClick={()=>setOpen(false)}><X size={18}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}<form id="collection-form" onSubmit={submit} className="form-grid">{c.fields.map(f=>f.options?<label key={f.key}>{f.label}<select name={f.key} defaultValue={editing?.[f.key]||f.options[0]}>{f.options.map(o=><option key={o}>{o}</option>)}</select></label>:<label key={f.key}>{f.label}<input name={f.key} type={f.type||'text'} defaultValue={editing?.[f.key]||''}/></label>)}</form><div className="modal-actions"><button type="button" className="secondary" onClick={()=>setOpen(false)}>Cancel</button><button type="submit" className="primary" form="collection-form">{editing?'Save changes':'Create record'}</button></div></div></div>}
+    <div className="panel table-panel"><table><thead><tr>{name==='Products'&&<th>Image</th>}{c.fields.slice(0,5).map(f=><th key={f.key}>{f.label}</th>)}<th></th></tr></thead><tbody>{rows.map(r=><tr key={r.id}>{name==='Products'&&<td>{r.image_url?<img className="product-thumb" src={r.image_url} alt={r.name} loading="lazy"/>:<div className="product-thumb placeholder" aria-label="Image required"><Package size={18}/></div>}</td>}{c.fields.slice(0,5).map(f=><td key={f.key}>{r[f.key]??'—'}</td>)}<td className="row-actions"><button onClick={()=>openEditor(r)}>Edit</button><button className="danger-link" onClick={()=>remove(r.id)}>Delete</button></td></tr>)}</tbody></table>{!rows.length&&<div className="empty-inline">No records found.</div>}</div>
+    {open&&<div className="modal-backdrop" onMouseDown={closeEditor}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{editing?'Edit':'Add'} {c.title}</h2><button className="icon-button" onClick={closeEditor}><X size={18}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}<form id="collection-form" onSubmit={submit} className="form-grid">{c.fields.map(f=>f.options?<label key={f.key}>{f.label}<select name={f.key} defaultValue={editing?.[f.key]||f.options[0]}>{f.options.map(o=><option key={o}>{o}</option>)}</select></label>:<label key={f.key}>{f.label}<input name={f.key} type={f.type||'text'} defaultValue={editing?.[f.key]||''}/></label>)}{name==='Products'&&<div className="product-image-field"><div className="product-image-preview">{imagePreview?<img src={imagePreview} alt="Product preview"/>:<Package size={28}/>}</div><label>Product image (required)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){setError('Image must be 5 MB or smaller.');e.currentTarget.value='';return}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){setError('Choose a JPEG, PNG, or WebP image.');e.currentTarget.value='';return}setError('');setImageFile(file);updateImagePreview(URL.createObjectURL(file))}}/></label><small>JPEG, PNG, or WebP; maximum size 5 MB.</small></div>}</form><div className="modal-actions"><button type="button" className="secondary" onClick={closeEditor}>Cancel</button><button type="submit" className="primary" form="collection-form">{editing?'Save changes':'Create record'}</button></div></div></div>}
   </div>
 }
 
@@ -162,7 +182,7 @@ function POS() {
     setError('')
     setCart(c=>{const found=c.find(i=>i.id===p.id);return found?c.map(i=>i.id===p.id?{...i,quantity:i.quantity+1}:i):[...c,{...p,quantity:1}]})
   }
-  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Point of sale</p><h1>New invoice</h1></div></div><div className="pos-layout"><div className="panel pos-products"><div className="toolbar"><div className="search"><Search size={17}/><input placeholder="Search products..."/></div></div><div className="product-grid">{products.map(p=><button className="product-card" key={p.id} onClick={()=>add(p)}><span>{p.category||'Optical'}</span><strong>{p.name}</strong><b>LKR {Number(p.selling_price).toFixed(2)}</b></button>)}</div>{!products.length&&<div className="empty-inline">Add products before creating a sale.</div>}</div>
+  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Point of sale</p><h1>New invoice</h1></div></div><div className="pos-layout"><div className="panel pos-products"><div className="toolbar"><div className="search"><Search size={17}/><input placeholder="Search products..."/></div></div><div className="product-grid">{products.map(p=><button className="product-card" key={p.id} onClick={()=>add(p)}><div className="pos-product-image">{p.image_url?<img src={p.image_url} alt={p.name} loading="lazy"/>:<Package size={28}/>}</div><span>{p.category||'Optical'}</span><strong>{p.name}</strong><b>LKR {Number(p.selling_price).toFixed(2)}</b></button>)}</div>{!products.length&&<div className="empty-inline">Add products before creating a sale.</div>}</div>
     <div className="panel cart"><h3>Current sale</h3>{error&&<div className="alert" role="alert">{error}</div>}<select value={customer} onChange={e=>setCustomer(e.target.value)}><option value="">Walk-in customer</option>{customers.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select><div className="cart-items">{cart.map(i=><div className="cart-row" key={i.id}><div><strong>{i.name}</strong><small>LKR {Number(i.selling_price).toFixed(2)}</small></div><div className="qty"><button onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:Math.max(1,x.quantity-1)}:x))}>−</button><span>{i.quantity}</span><button disabled={i.quantity>=Number(i.stock)} onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:x.quantity+1}:x))}>+</button></div></div>)}</div>
     <div className="totals"><label>Discount<input type="number" value={discount} onChange={e=>setDiscount(Number(e.target.value))}/></label><label>Amount paid<input type="number" value={paid} onChange={e=>setPaid(Number(e.target.value))}/></label><div><span>Subtotal</span><strong>LKR {subtotal.toFixed(2)}</strong></div><div className="grand"><span>Total</span><strong>LKR {total.toFixed(2)}</strong></div></div><button className="primary checkout" onClick={checkout} disabled={!cart.length}>Complete sale</button></div></div></div>
 }

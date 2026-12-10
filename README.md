@@ -2,6 +2,8 @@
 
 A browser-based optical retail and practice management application built with React, TypeScript, Express, and SQLite.
 
+Product images are stored in Supabase Storage; the rest of the application data remains in SQLite.
+
 ## Run locally
 
 ```bash
@@ -44,3 +46,17 @@ npm run build
 ```
 
 The SQLite database is stored in `data/hikkaduwa-optical.sqlite`.
+
+## Product image storage
+
+Apply [`supabase/migrations/20261210000000_product_images_bucket.sql`](./supabase/migrations/20261210000000_product_images_bucket.sql) to the Supabase project to create the public-read `product-images` bucket. Product image uploads are proxied through the authenticated Express API and limited to JPEG, PNG, or WebP files up to 5 MB.
+
+Copy `.env.example` to `.env`, then set the project URL and server-only secret key:
+
+```env
+SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+SUPABASE_SECRET_KEY=YOUR_SERVER_ONLY_SECRET_KEY
+SUPABASE_STORAGE_BUCKET=product-images
+```
+
+The API reads `.env` at startup. Never put the secret key in frontend code or a `VITE_` variable. Legacy JWT-based `SUPABASE_SERVICE_ROLE_KEY` values are also supported. The `products.image_url` column is added automatically to existing SQLite databases at startup. Existing products need an image uploaded from the Products page.

@@ -7,6 +7,9 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
+const envFile = path.join(process.cwd(), '.env')
+if (fs.existsSync(envFile)) process.loadEnvFile(envFile)
+
 const app = express()
 const port = Number(process.env.PORT || 4000)
 const jwtSecret = process.env.JWT_SECRET || 'development-only-change-before-production'
@@ -25,7 +28,7 @@ db.pragma('foreign_keys = ON')
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'staff', active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, date_of_birth TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-  CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, sku TEXT UNIQUE, category TEXT, brand TEXT, selling_price REAL NOT NULL DEFAULT 0, cost_price REAL NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, reorder_level INTEGER NOT NULL DEFAULT 5, status TEXT DEFAULT 'active', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+  CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, sku TEXT UNIQUE, category TEXT, brand TEXT, selling_price REAL NOT NULL DEFAULT 0, cost_price REAL NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, reorder_level INTEGER NOT NULL DEFAULT 5, status TEXT DEFAULT 'active', image_url TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS prescriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, right_sphere TEXT, right_cylinder TEXT, right_axis TEXT, right_add TEXT, left_sphere TEXT, left_cylinder TEXT, left_axis TEXT, left_add TEXT, pd TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id));
   CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, status TEXT DEFAULT 'Pending', item_description TEXT, total REAL NOT NULL DEFAULT 0, paid REAL NOT NULL DEFAULT 0, due_date TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id));
   CREATE TABLE IF NOT EXISTS appointments (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, type TEXT, appointment_date TEXT, appointment_time TEXT, status TEXT DEFAULT 'Scheduled', notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id));
@@ -36,6 +39,11 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, message TEXT, category TEXT DEFAULT 'General', read INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `)
+
+const productColumns = db.pragma('table_info(products)') as { name: string }[]
+if (!productColumns.some((column) => column.name === 'image_url')) {
+  db.exec('ALTER TABLE products ADD COLUMN image_url TEXT')
+}
 
 const adminEmail = process.env.INITIAL_ADMIN_EMAIL || 'admin@hikkaduwaoptical.lk'
 const admin = db.prepare('SELECT id FROM users WHERE email = ?').get(adminEmail)
@@ -89,6 +97,9 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
   app.post(`/api/${table}`, (req, res) => {
     const keys = allowed.filter((key) => req.body[key] !== undefined)
     if (!keys.length) return res.status(400).json({ error: 'No valid fields supplied' })
+    if (table === 'products' && !String(req.body.image_url || '').trim()) {
+      return res.status(400).json({ error: 'A product image is required' })
+    }
     const cols = keys.join(', ')
     const placeholders = keys.map(() => '?').join(', ')
     const values = keys.map((key) => ['customer_id', 'supplier_id'].includes(key) && req.body[key] === '' ? null : req.body[key])
@@ -98,6 +109,14 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
   app.put(`/api/${table}/:id`, (req, res) => {
     const keys = allowed.filter((key) => req.body[key] !== undefined)
     if (!keys.length) return res.status(400).json({ error: 'No valid fields supplied' })
+    if (table === 'products') {
+      const current = db.prepare('SELECT image_url FROM products WHERE id = ?').get(req.params.id) as { image_url: string | null } | undefined
+      if (!current) return res.status(404).json({ error: 'Record not found' })
+      const imageUrl = req.body.image_url === undefined ? current.image_url : req.body.image_url
+      if (typeof imageUrl !== 'string' || !imageUrl.trim()) {
+        return res.status(400).json({ error: 'A product image is required' })
+      }
+    }
     const values = keys.map((key) => ['customer_id', 'supplier_id'].includes(key) && req.body[key] === '' ? null : req.body[key])
     db.prepare(`UPDATE ${table} SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`).run(...values, req.params.id)
     const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(req.params.id)
@@ -112,7 +131,7 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
 }
 
 tableRouter('customers', ['name','phone','email','address','date_of_birth','notes'], ['name','phone','email'])
-tableRouter('products', ['name','sku','category','brand','selling_price','cost_price','stock','reorder_level','status'], ['name','sku','brand','category'])
+tableRouter('products', ['name','sku','category','brand','selling_price','cost_price','stock','reorder_level','status','image_url'], ['name','sku','brand','category'])
 tableRouter('prescriptions', ['customer_id','right_sphere','right_cylinder','right_axis','right_add','left_sphere','left_cylinder','left_axis','left_add','pd','notes'])
 tableRouter('orders', ['customer_id','status','item_description','total','paid','due_date','notes'])
 tableRouter('appointments', ['customer_id','type','appointment_date','appointment_time','status','notes'])
@@ -137,6 +156,54 @@ app.get('/api/dashboard', (_req, res) => {
         + COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
           FROM invoices), 0) value
     `),
+  })
+})
+
+const productImageTypes = new Map([
+  ['image/jpeg', 'jpg'],
+  ['image/png', 'png'],
+  ['image/webp', 'webp'],
+])
+
+app.post('/api/product-images', express.raw({ type: [...productImageTypes.keys()], limit: '5mb' }), async (req, res) => {
+  const contentType = String(req.headers['content-type'] || '').split(';')[0]
+  if (!productImageTypes.has(contentType) || !Buffer.isBuffer(req.body) || req.body.length === 0) {
+    return res.status(400).json({ error: 'Choose a JPEG, PNG, or WebP image' })
+  }
+
+  const supabaseUrl = process.env.SUPABASE_URL?.replace(/\/+$/, '')
+  const storageKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!supabaseUrl || !storageKey || storageKey.startsWith('sb_publishable_')) {
+    return res.status(503).json({ error: 'Set a Supabase server secret key to enable product image storage' })
+  }
+
+  const bucket = process.env.SUPABASE_STORAGE_BUCKET || 'product-images'
+  const objectName = `${randomUUID()}.${productImageTypes.get(contentType)}`
+  const objectPath = `${encodeURIComponent(bucket)}/${objectName}`
+  let storageResponse: Response
+  try {
+    storageResponse = await fetch(`${supabaseUrl}/storage/v1/object/${objectPath}`, {
+      method: 'POST',
+      headers: {
+        apikey: storageKey,
+        ...(storageKey.startsWith('eyJ') ? { Authorization: `Bearer ${storageKey}` } : {}),
+        'Content-Type': contentType,
+      },
+      body: req.body,
+    })
+  } catch (error) {
+    console.error('Unable to reach Supabase Storage', error)
+    return res.status(502).json({ error: 'Unable to reach Supabase Storage' })
+  }
+
+  if (!storageResponse.ok) {
+    const details = await storageResponse.text()
+    console.error('Supabase Storage rejected product image upload', storageResponse.status, details)
+    return res.status(502).json({ error: 'Supabase Storage could not save the product image' })
+  }
+
+  res.status(201).json({
+    image_url: `${supabaseUrl}/storage/v1/object/public/${objectPath}`,
   })
 })
 
