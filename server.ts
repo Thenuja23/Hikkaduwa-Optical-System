@@ -139,6 +139,17 @@ tableRouter('suppliers', ['name','contact_name','phone','email','address','notes
 tableRouter('purchases', ['supplier_id','reference','status','total','purchase_date','notes'])
 tableRouter('notifications', ['title','message','category','read'])
 
+app.get('/api/prescriptions/:id', (req, res) => {
+  const prescription = db.prepare(`
+    SELECT p.*, c.name AS customer_name, c.phone AS customer_phone
+    FROM prescriptions p
+    LEFT JOIN customers c ON c.id = p.customer_id
+    WHERE p.id = ?
+  `).get(req.params.id)
+  if (!prescription) return res.status(404).json({ error: 'Prescription not found' })
+  res.json(prescription)
+})
+
 app.get('/api/dashboard', (_req, res) => {
   const scalar = (sql: string) => (db.prepare(sql).get() as any).value
   const today = new Date().toISOString().slice(0, 10)
@@ -211,6 +222,23 @@ class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message)
   }
+}
+
+function getInvoice(invoiceId: number) {
+  const invoice = db.prepare(`
+    SELECT i.*, c.name AS customer_name
+    FROM invoices i
+    LEFT JOIN customers c ON c.id = i.customer_id
+    WHERE i.id = ?
+  `).get(invoiceId) as any
+  if (!invoice) return undefined
+  invoice.items = db.prepare(`
+    SELECT description, quantity, unit_price, quantity * unit_price AS line_total
+    FROM invoice_items
+    WHERE invoice_id = ?
+    ORDER BY id
+  `).all(invoiceId)
+  return invoice
 }
 
 app.post('/api/invoices', (req, res) => {
@@ -302,9 +330,9 @@ app.post('/api/invoices', (req, res) => {
         db.prepare('INSERT INTO invoice_items (invoice_id,product_id,description,quantity,unit_price) VALUES (?,?,?,?,?)')
           .run(invoiceId, item.productId, item.description, item.quantity, item.unitPrice)
       }
-      return db.prepare('SELECT * FROM invoices WHERE id = ?').get(invoiceId)
+      return invoiceId
     })
-    res.status(201).json(transaction())
+    res.status(201).json(getInvoice(transaction()))
   } catch (error) {
     if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
     throw error
@@ -312,6 +340,11 @@ app.post('/api/invoices', (req, res) => {
 })
 app.get('/api/invoices', (_req, res) => {
   res.json(db.prepare('SELECT i.*, c.name AS customer_name FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ORDER BY i.id DESC LIMIT 500').all())
+})
+app.get('/api/invoices/:id', (req, res) => {
+  const invoice = getInvoice(Number(req.params.id))
+  if (!invoice) return res.status(404).json({ error: 'Invoice not found' })
+  res.json(invoice)
 })
 
 app.get('/api/settings', (_req, res) => {

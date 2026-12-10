@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { LayoutDashboard, ShoppingCart, Package, Users, Eye, ClipboardList, CalendarDays, WalletCards, Truck, BarChart3, ShieldCheck, Bell, Settings, Search, Plus, Moon, Sun, LogOut, Menu, X, TrendingUp, AlertTriangle } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { LayoutDashboard, ShoppingCart, Package, Users, Eye, ClipboardList, CalendarDays, WalletCards, Truck, BarChart3, ShieldCheck, Bell, Settings, Search, Plus, Moon, Sun, LogOut, Menu, X, TrendingUp, AlertTriangle, Printer } from 'lucide-react'
 import './App.css'
 
 type Data = Record<string, any>
@@ -53,6 +54,66 @@ async function api(path:string,options?:RequestInit) {
   return res.status===204?null:res.json()
 }
 
+function printDate(value:string) {
+  const parsed=new Date(value.includes('T')?value:`${value.replace(' ','T')}Z`)
+  return Number.isNaN(parsed.getTime())?value:parsed.toLocaleString()
+}
+
+function PrintDialog({type,data,onClose}:{type:'invoice'|'prescription';data:Data;onClose:()=>void}) {
+  const money=(value:number)=>`LKR ${Number(value||0).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2})}`
+  return createPortal(<div className="print-modal-backdrop">
+    <div className="print-modal">
+      <div className="print-actions">
+        <button className="primary" onClick={()=>window.print()}><Printer size={17}/>Print {type}</button>
+        <button className="secondary" onClick={onClose}><X size={17}/>Close</button>
+      </div>
+      <article className="print-sheet">
+        <header className="print-brand">
+          <img src="/print-optical-logo.png" alt="Hikkaduwa Optical"/>
+          <h1>Hikkaduwa Optical</h1>
+        </header>
+        {type==='invoice'?<>
+          <h2>Invoice</h2>
+          <div className="print-meta">
+            <p><strong>Invoice:</strong> {data.invoice_number}</p>
+            <p><strong>Date:</strong> {printDate(data.created_at)}</p>
+            <p><strong>Customer:</strong> {data.customer_name||'Walk-in customer'}</p>
+          </div>
+          <table className="print-table"><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead>
+            <tbody>{data.items?.map((item:Data,index:number)=><tr key={`${item.description}-${index}`}><td>{item.description}</td><td>{item.quantity}</td><td>{money(item.unit_price)}</td><td>{money(item.line_total)}</td></tr>)}</tbody>
+          </table>
+          <div className="print-totals">
+            <p><span>Subtotal</span><strong>{money(data.subtotal)}</strong></p>
+            {Number(data.discount)>0&&<p><span>Discount</span><strong>−{money(data.discount)}</strong></p>}
+            {Number(data.tax)>0&&<p><span>Tax</span><strong>{money(data.tax)}</strong></p>}
+            <p className="print-grand-total"><span>Total</span><strong>{money(data.total)}</strong></p>
+            <p><span>Paid</span><strong>{money(data.paid)}</strong></p>
+            <p><span>Balance due</span><strong>{money(Math.max(0,Number(data.total)-Number(data.paid)))}</strong></p>
+          </div>
+          <p className="print-status">Payment status: {data.status}</p>
+        </>:<>
+          <h2>Prescription</h2>
+          <div className="print-meta">
+            <p><strong>Patient:</strong> {data.customer_name||'—'}</p>
+            {data.customer_phone&&<p><strong>Phone:</strong> {data.customer_phone}</p>}
+            <p><strong>Date:</strong> {printDate(data.created_at)}</p>
+          </div>
+          <table className="print-table prescription-table"><thead><tr><th>Eye</th><th>SPH</th><th>CYL</th><th>Axis</th><th>ADD</th></tr></thead>
+            <tbody>
+              <tr><th>Right (OD)</th><td>{data.right_sphere||'—'}</td><td>{data.right_cylinder||'—'}</td><td>{data.right_axis||'—'}</td><td>{data.right_add||'—'}</td></tr>
+              <tr><th>Left (OS)</th><td>{data.left_sphere||'—'}</td><td>{data.left_cylinder||'—'}</td><td>{data.left_axis||'—'}</td><td>{data.left_add||'—'}</td></tr>
+            </tbody>
+          </table>
+          <p className="print-pd"><strong>Pupillary distance (PD):</strong> {data.pd||'—'}</p>
+          {data.notes&&<p className="print-notes"><strong>Notes:</strong> {data.notes}</p>}
+          <div className="print-signature">Optometrist / authorized signature</div>
+        </>}
+        <footer className="print-footer">Thank you for choosing Hikkaduwa Optical.</footer>
+      </article>
+    </div>
+  </div>,document.body)
+}
+
 function Login({onLogin}:{onLogin:(u:Data)=>void}) {
   const [error,setError]=useState('')
   async function submit(e:FormEvent<HTMLFormElement>) {
@@ -101,6 +162,7 @@ function Dashboard({navigate}:{navigate:(p:string)=>void}) {
 function Collection({name}:{name:string}) {
   const c=configs[name];const endpoint=c.endpoint
   const [rows,setRows]=useState<Data[]>([]);const [search,setSearch]=useState('');const [open,setOpen]=useState(false);const [editing,setEditing]=useState<Data|null>(null);const [error,setError]=useState('')
+  const [prescriptionToPrint,setPrescriptionToPrint]=useState<Data|null>(null)
   const [imageFile,setImageFile]=useState<File|null>(null);const [imageUrl,setImageUrl]=useState('');const [imagePreview,setImagePreview]=useState('')
   const imagePreviewRef=useRef('')
   function updateImagePreview(url:string){
@@ -146,16 +208,21 @@ function Collection({name}:{name:string}) {
       catch(e:any){setError(e.message)}
     }
   }
+  async function printPrescription(id:number){
+    try{setPrescriptionToPrint(await api(`/api/prescriptions/${id}`));setError('')}
+    catch(e:any){setError(e.message)}
+  }
   return <div className="page"><div className="page-heading"><div><p className="eyebrow">Management</p><h1>{c.title}</h1></div><button className="primary" onClick={()=>openEditor()}><Plus size={17}/>Add new</button></div>
     {error&&<div className="alert" role="alert">{error}</div>}
     <div className="toolbar"><div className="search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>e.key==='Enter'&&load(search)} placeholder={`Search ${c.title.toLowerCase()}...`}/></div></div>
-    <div className="panel table-panel"><table><thead><tr>{name==='Products'&&<th>Image</th>}{c.fields.slice(0,5).map(f=><th key={f.key}>{f.label}</th>)}<th></th></tr></thead><tbody>{rows.map(r=><tr key={r.id}>{name==='Products'&&<td>{r.image_url?<img className="product-thumb" src={r.image_url} alt={r.name} loading="lazy"/>:<div className="product-thumb placeholder" aria-label="Image required"><Package size={18}/></div>}</td>}{c.fields.slice(0,5).map(f=><td key={f.key}>{r[f.key]??'—'}</td>)}<td className="row-actions"><button onClick={()=>openEditor(r)}>Edit</button><button className="danger-link" onClick={()=>remove(r.id)}>Delete</button></td></tr>)}</tbody></table>{!rows.length&&<div className="empty-inline">No records found.</div>}</div>
+    <div className="panel table-panel"><table><thead><tr>{name==='Products'&&<th>Image</th>}{c.fields.slice(0,5).map(f=><th key={f.key}>{f.label}</th>)}<th></th></tr></thead><tbody>{rows.map(r=><tr key={r.id}>{name==='Products'&&<td>{r.image_url?<img className="product-thumb" src={r.image_url} alt={r.name} loading="lazy"/>:<div className="product-thumb placeholder" aria-label="Image required"><Package size={18}/></div>}</td>}{c.fields.slice(0,5).map(f=><td key={f.key}>{r[f.key]??'—'}</td>)}<td className="row-actions">{name==='Prescriptions'&&<button onClick={()=>printPrescription(r.id)}><Printer size={14}/> Print</button>}<button onClick={()=>openEditor(r)}>Edit</button><button className="danger-link" onClick={()=>remove(r.id)}>Delete</button></td></tr>)}</tbody></table>{!rows.length&&<div className="empty-inline">No records found.</div>}</div>
     {open&&<div className="modal-backdrop" onMouseDown={closeEditor}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{editing?'Edit':'Add'} {c.title}</h2><button className="icon-button" onClick={closeEditor}><X size={18}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}<form id="collection-form" onSubmit={submit} className="form-grid">{c.fields.map(f=>f.options?<label key={f.key}>{f.label}<select name={f.key} defaultValue={editing?.[f.key]||f.options[0]}>{f.options.map(o=><option key={o}>{o}</option>)}</select></label>:<label key={f.key}>{f.label}<input name={f.key} type={f.type||'text'} defaultValue={editing?.[f.key]||''}/></label>)}{name==='Products'&&<div className="product-image-field"><div className="product-image-preview">{imagePreview?<img src={imagePreview} alt="Product preview"/>:<Package size={28}/>}</div><label>Product image (required)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){setError('Image must be 5 MB or smaller.');e.currentTarget.value='';return}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){setError('Choose a JPEG, PNG, or WebP image.');e.currentTarget.value='';return}setError('');setImageFile(file);updateImagePreview(URL.createObjectURL(file))}}/></label><small>JPEG, PNG, or WebP; maximum size 5 MB.</small></div>}</form><div className="modal-actions"><button type="button" className="secondary" onClick={closeEditor}>Cancel</button><button type="submit" className="primary" form="collection-form">{editing?'Save changes':'Create record'}</button></div></div></div>}
+    {prescriptionToPrint&&<PrintDialog type="prescription" data={prescriptionToPrint} onClose={()=>setPrescriptionToPrint(null)}/>}
   </div>
 }
 
 function POS() {
-  const [products,setProducts]=useState<Data[]>([]);const [customers,setCustomers]=useState<Data[]>([]);const [cart,setCart]=useState<Data[]>([]);const [customer,setCustomer]=useState('');const [paid,setPaid]=useState(0);const [discount,setDiscount]=useState(0);const [error,setError]=useState('')
+  const [products,setProducts]=useState<Data[]>([]);const [customers,setCustomers]=useState<Data[]>([]);const [cart,setCart]=useState<Data[]>([]);const [customer,setCustomer]=useState('');const [paid,setPaid]=useState(0);const [discount,setDiscount]=useState(0);const [error,setError]=useState('');const [invoiceToPrint,setInvoiceToPrint]=useState<Data|null>(null)
   useEffect(()=>{
     let active=true
     Promise.all([api('/api/products'),api('/api/customers')])
@@ -172,7 +239,8 @@ function POS() {
   async function checkout(){
     if(!cart.length)return
     try{
-      await api('/api/invoices',{method:'POST',body:JSON.stringify({customer_id:customer||null,discount,paid,items:cart.map(i=>({product_id:i.id,description:i.name,quantity:i.quantity,unit_price:i.selling_price}))})})
+      const invoice=await api('/api/invoices',{method:'POST',body:JSON.stringify({customer_id:customer||null,discount,paid,items:cart.map(i=>({product_id:i.id,description:i.name,quantity:i.quantity,unit_price:i.selling_price}))})})
+      setInvoiceToPrint(invoice)
       setCart([]);setPaid(0);setDiscount(0);setError('')
     }catch(e:any){setError(e.message)}
   }
@@ -182,9 +250,34 @@ function POS() {
     setError('')
     setCart(c=>{const found=c.find(i=>i.id===p.id);return found?c.map(i=>i.id===p.id?{...i,quantity:i.quantity+1}:i):[...c,{...p,quantity:1}]})
   }
-  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Point of sale</p><h1>New invoice</h1></div></div><div className="pos-layout"><div className="panel pos-products"><div className="toolbar"><div className="search"><Search size={17}/><input placeholder="Search products..."/></div></div><div className="product-grid">{products.map(p=><button className="product-card" key={p.id} onClick={()=>add(p)}><div className="pos-product-image">{p.image_url?<img src={p.image_url} alt={p.name} loading="lazy"/>:<Package size={28}/>}</div><span>{p.category||'Optical'}</span><strong>{p.name}</strong><b>LKR {Number(p.selling_price).toFixed(2)}</b></button>)}</div>{!products.length&&<div className="empty-inline">Add products before creating a sale.</div>}</div>
+  return <><div className="page"><div className="page-heading"><div><p className="eyebrow">Point of sale</p><h1>New invoice</h1></div></div><div className="pos-layout"><div className="panel pos-products"><div className="toolbar"><div className="search"><Search size={17}/><input placeholder="Search products..."/></div></div><div className="product-grid">{products.map(p=><button className="product-card" key={p.id} onClick={()=>add(p)}><div className="pos-product-image">{p.image_url?<img src={p.image_url} alt={p.name} loading="lazy"/>:<Package size={28}/>}</div><span>{p.category||'Optical'}</span><strong>{p.name}</strong><b>LKR {Number(p.selling_price).toFixed(2)}</b></button>)}</div>{!products.length&&<div className="empty-inline">Add products before creating a sale.</div>}</div>
     <div className="panel cart"><h3>Current sale</h3>{error&&<div className="alert" role="alert">{error}</div>}<select value={customer} onChange={e=>setCustomer(e.target.value)}><option value="">Walk-in customer</option>{customers.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select><div className="cart-items">{cart.map(i=><div className="cart-row" key={i.id}><div><strong>{i.name}</strong><small>LKR {Number(i.selling_price).toFixed(2)}</small></div><div className="qty"><button onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:Math.max(1,x.quantity-1)}:x))}>−</button><span>{i.quantity}</span><button disabled={i.quantity>=Number(i.stock)} onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:x.quantity+1}:x))}>+</button></div></div>)}</div>
-    <div className="totals"><label>Discount<input type="number" value={discount} onChange={e=>setDiscount(Number(e.target.value))}/></label><label>Amount paid<input type="number" value={paid} onChange={e=>setPaid(Number(e.target.value))}/></label><div><span>Subtotal</span><strong>LKR {subtotal.toFixed(2)}</strong></div><div className="grand"><span>Total</span><strong>LKR {total.toFixed(2)}</strong></div></div><button className="primary checkout" onClick={checkout} disabled={!cart.length}>Complete sale</button></div></div></div>
+    <div className="totals"><label>Discount<input type="number" value={discount} onChange={e=>setDiscount(Number(e.target.value))}/></label><label>Amount paid<input type="number" value={paid} onChange={e=>setPaid(Number(e.target.value))}/></label><div><span>Subtotal</span><strong>LKR {subtotal.toFixed(2)}</strong></div><div className="grand"><span>Total</span><strong>LKR {total.toFixed(2)}</strong></div></div><button className="primary checkout" onClick={checkout} disabled={!cart.length}>Complete sale</button></div></div></div>{invoiceToPrint&&<PrintDialog type="invoice" data={invoiceToPrint} onClose={()=>setInvoiceToPrint(null)}/>}</>
+}
+
+function InvoicesPage() {
+  const [rows,setRows]=useState<Data[]>([])
+  const [invoiceToPrint,setInvoiceToPrint]=useState<Data|null>(null)
+  const [error,setError]=useState('')
+  useEffect(()=>{
+    let active=true
+    api('/api/invoices')
+      .then(result=>{if(active)setRows(result)})
+      .catch(e=>{if(active)setError(e.message)})
+    return ()=>{active=false}
+  },[])
+  async function printInvoice(id:number){
+    try{setInvoiceToPrint(await api(`/api/invoices/${id}`));setError('')}
+    catch(e:any){setError(e.message)}
+  }
+  const money=(value:number)=>`LKR ${Number(value||0).toLocaleString('en-LK',{minimumFractionDigits:2,maximumFractionDigits:2})}`
+  return <><div className="page">
+    <div className="page-heading"><div><p className="eyebrow">Sales</p><h1>Invoices</h1></div></div>
+    {error&&<div className="alert" role="alert">{error}</div>}
+    <div className="panel table-panel"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Total</th><th>Paid</th><th>Status</th><th></th></tr></thead>
+      <tbody>{rows.map(row=><tr key={row.id}><td>{row.invoice_number}</td><td>{printDate(row.created_at)}</td><td>{row.customer_name||'Walk-in customer'}</td><td>{money(row.total)}</td><td>{money(row.paid)}</td><td>{row.status}</td><td className="row-actions"><button onClick={()=>printInvoice(row.id)}><Printer size={14}/> Print</button></td></tr>)}</tbody>
+    </table>{!rows.length&&!error&&<div className="empty-inline">No invoices have been recorded yet.</div>}</div>
+  </div>{invoiceToPrint&&<PrintDialog type="invoice" data={invoiceToPrint} onClose={()=>setInvoiceToPrint(null)}/>}</>
 }
 
 function SimplePage({name}:{name:string}) {
@@ -227,7 +320,7 @@ function App(){
   function login(u:Data){localStorage.setItem('optical-user',JSON.stringify(u));setSession(u)}
   function logout(){localStorage.removeItem('optical-token');localStorage.removeItem('optical-user');setSession(null)}
   if(!session)return <Login onLogin={login}/>
-  const content=page==='Dashboard'?<Dashboard navigate={setPage}/>:page==='POS & Invoices'?<POS/>:page==='Settings'?<SettingsPage/>:configs[page]?<Collection name={page}/>:<SimplePage name={page}/>
+  const content=page==='Dashboard'?<Dashboard navigate={setPage}/>:page==='POS & Invoices'?<POS/>:page==='Finance'?<InvoicesPage/>:page==='Settings'?<SettingsPage/>:configs[page]?<Collection name={page}/>:<SimplePage name={page}/>
   return <div className={dark?'app dark':'app'}><aside className={menu?'sidebar open':'sidebar'}><div className="brand"><img src="/hikkaduwa-optical-logo.png" alt="Hikkaduwa Optical"/></div><nav>{nav.map(([label,Icon])=>{const I=Icon;return <button key={label} className={page===label?'active':''} onClick={()=>{setPage(label);setMenu(false)}}><I size={18}/><span>{label}</span></button>})}</nav><div className="profile"><div className="avatar">{session.name?.[0]||'A'}</div><div><strong>{session.name}</strong><span>{session.role}</span></div><button className="icon-button" onClick={logout} title="Sign out"><LogOut size={17}/></button></div></aside>
     <main><header><button className="menu-button" onClick={()=>setMenu(true)}><Menu size={20}/></button><div className="top-search"><Search size={16}/><span>Search workspace</span><kbd>⌘ K</kbd></div><div className="header-actions"><button className="icon-button" onClick={()=>setDark(v=>!v)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button><button className="icon-button"><Bell size={18}/></button></div></header><div className="content">{content}</div></main>
   </div>
