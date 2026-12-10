@@ -335,6 +335,7 @@ function ReportsPage() {
   const daily:Data[]=report?.sales_by_day||[]
   const chartWidth=760;const chartHeight=220;const chartTop=20;const chartBottom=chartHeight-34
   const maxRevenue=Math.max(1,...daily.map(day=>Number(day.revenue)))
+  const hasDailySales=daily.some(day=>Number(day.revenue)>0)
   const chartLabelIndexes=[...new Set([0,Math.floor((daily.length-1)/2),daily.length-1])]
   const chartPoints=daily.map((day,index)=>{
     const x=daily.length<2?chartWidth/2:20+index*(chartWidth-40)/(daily.length-1)
@@ -363,8 +364,9 @@ function ReportsPage() {
       <section className="report-grid">
         <article className="panel report-chart-panel"><div className="panel-head"><div><p className="eyebrow">Sales trend</p><h3>Daily revenue</h3></div><TrendingUp size={19}/></div>
           <div className="report-chart-wrap"><svg className="sales-chart" viewBox={`0 0 ${chartWidth} ${chartHeight}`} role="img" aria-label={`Daily revenue from ${from} through ${to}`}>
-            {[0,1,2,3].map(step=>{const y=chartTop+step*(chartBottom-chartTop)/3;return <g key={step}><line x1="20" x2={chartWidth-20} y1={y} y2={y} className="chart-grid-line"/><text x="0" y={y+4} className="chart-axis-label">{money(maxRevenue*(1-step/3)).replace('LKR ','')}</text></g>})}
-            {chartPoints&&<polyline points={chartPoints} className="chart-line"/>}
+            {[0,1,2,3].map(step=>{const y=chartTop+step*(chartBottom-chartTop)/3;return <g key={step}><line x1="20" x2={chartWidth-20} y1={y} y2={y} className="chart-grid-line"/><text x="0" y={y+4} className="chart-axis-label">{money(hasDailySales?maxRevenue*(1-step/3):0).replace('LKR ','')}</text></g>})}
+            {hasDailySales&&chartPoints&&<polyline points={chartPoints} className="chart-line"/>}
+            {!hasDailySales&&<text x={chartWidth/2} y={(chartTop+chartBottom)/2} textAnchor="middle" className="chart-axis-label">No sales in this period</text>}
             {chartLabelIndexes.map(index=><text key={daily[index]?.date||index} x={daily.length<2?chartWidth/2:20+index*(chartWidth-40)/(daily.length-1)} y={chartHeight-6} textAnchor="middle" className="chart-axis-label">{daily[index]?.date.slice(5)}</text>)}
           </svg></div>
         </article>
