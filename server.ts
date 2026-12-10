@@ -170,6 +170,18 @@ app.get('/api/dashboard', (_req, res) => {
   })
 })
 
+app.post('/api/dashboard/reset-financials', (req, res) => {
+  const user = (req as express.Request & { user: jwt.JwtPayload }).user
+  if (user.role !== 'admin') return res.status(403).json({ error: 'Administrator access required' })
+
+  const reset = db.transaction(() => {
+    db.prepare('DELETE FROM invoices').run()
+    db.prepare('DELETE FROM orders').run()
+  })
+  reset()
+  res.json({ message: 'Sales and outstanding balance records were reset' })
+})
+
 const productImageTypes = new Map([
   ['image/jpeg', 'jpg'],
   ['image/png', 'png'],

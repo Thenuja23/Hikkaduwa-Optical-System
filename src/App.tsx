@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { LayoutDashboard, ShoppingCart, Package, Users, Eye, ClipboardList, CalendarDays, WalletCards, Truck, BarChart3, ShieldCheck, Bell, Settings, Search, Plus, Moon, Sun, LogOut, Menu, X, TrendingUp, AlertTriangle, Printer } from 'lucide-react'
+import { LayoutDashboard, ShoppingCart, Package, Users, Eye, ClipboardList, CalendarDays, WalletCards, Truck, BarChart3, ShieldCheck, Bell, Settings, Search, Plus, Moon, Sun, LogOut, Menu, X, TrendingUp, AlertTriangle, Printer, RotateCcw } from 'lucide-react'
 import './App.css'
 
 type Data = Record<string, any>
@@ -296,9 +296,9 @@ function SimplePage({name}:{name:string}) {
   </div></div>
 }
 
-function SettingsPage(){
+function SettingsPage({isAdmin}:{isAdmin:boolean}){
   const [values,setValues]=useState<Data>({})
-  const [error,setError]=useState('');const [saved,setSaved]=useState(false)
+  const [error,setError]=useState('');const [saved,setSaved]=useState(false);const [resetting,setResetting]=useState(false)
   useEffect(()=>{
     let active=true
     api('/api/settings')
@@ -311,7 +311,15 @@ function SettingsPage(){
     try{await api('/api/settings',{method:'PUT',body:JSON.stringify(values)});setSaved(true)}
     catch(e:any){setError(e.message)}
   }
-  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Configuration</p><h1>Settings</h1></div></div>{error&&<div className="alert" role="alert">{error}</div>}{saved&&<p role="status">Settings saved.</p>}<form className="panel settings-form" onSubmit={save}><label>Business name<input value={values.businessName||''} onChange={e=>setValues({...values,businessName:e.target.value})}/></label><label>Currency<input value={values.currency||'LKR'} onChange={e=>setValues({...values,currency:e.target.value})}/></label><button className="primary">Save settings</button></form></div>
+  async function resetFinancials(){
+    const confirmed=window.confirm('This permanently deletes all invoice and order records, including invoice history in Finance. Products, stock, customers, and settings will not be changed. Continue?')
+    if(!confirmed)return
+    setResetting(true);setError('')
+    try{await api('/api/dashboard/reset-financials',{method:'POST'});setSaved(false)}
+    catch(e:any){setError(e.message)}
+    finally{setResetting(false)}
+  }
+  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Configuration</p><h1>Settings</h1></div></div>{error&&<div className="alert" role="alert">{error}</div>}{saved&&<p role="status">Settings saved.</p>}<form className="panel settings-form" onSubmit={save}><label>Business name<input value={values.businessName||''} onChange={e=>setValues({...values,businessName:e.target.value})}/></label><label>Currency<input value={values.currency||'LKR'} onChange={e=>setValues({...values,currency:e.target.value})}/></label><button className="primary">Save settings</button></form>{isAdmin&&<section className="panel reset-panel"><div><h2>Reset sales & balance</h2><p className="muted">Permanently deletes invoice and order history. Customer records, products, stock, and settings are kept.</p></div><button className="secondary" onClick={resetFinancials} disabled={resetting}><RotateCcw size={16}/>{resetting?'Resetting…':'Reset sales & balance'}</button></section>}</div>
 }
 
 function App(){
@@ -320,7 +328,7 @@ function App(){
   function login(u:Data){localStorage.setItem('optical-user',JSON.stringify(u));setSession(u)}
   function logout(){localStorage.removeItem('optical-token');localStorage.removeItem('optical-user');setSession(null)}
   if(!session)return <Login onLogin={login}/>
-  const content=page==='Dashboard'?<Dashboard navigate={setPage}/>:page==='POS & Invoices'?<POS/>:page==='Finance'?<InvoicesPage/>:page==='Settings'?<SettingsPage/>:configs[page]?<Collection name={page}/>:<SimplePage name={page}/>
+  const content=page==='Dashboard'?<Dashboard navigate={setPage}/>:page==='POS & Invoices'?<POS/>:page==='Finance'?<InvoicesPage/>:page==='Settings'?<SettingsPage isAdmin={session.role==='admin'}/>:configs[page]?<Collection name={page}/>:<SimplePage name={page}/>
   return <div className={dark?'app dark':'app'}><aside className={menu?'sidebar open':'sidebar'}><div className="brand"><img src="/hikkaduwa-optical-logo.png" alt="Hikkaduwa Optical"/></div><nav>{nav.map(([label,Icon])=>{const I=Icon;return <button key={label} className={page===label?'active':''} onClick={()=>{setPage(label);setMenu(false)}}><I size={18}/><span>{label}</span></button>})}</nav><div className="profile"><div className="avatar">{session.name?.[0]||'A'}</div><div><strong>{session.name}</strong><span>{session.role}</span></div><button className="icon-button" onClick={logout} title="Sign out"><LogOut size={17}/></button></div></aside>
     <main><header><button className="menu-button" onClick={()=>setMenu(true)}><Menu size={20}/></button><div className="top-search"><Search size={16}/><span>Search workspace</span><kbd>⌘ K</kbd></div><div className="header-actions"><button className="icon-button" onClick={()=>setDark(v=>!v)}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button><button className="icon-button"><Bell size={18}/></button></div></header><div className="content">{content}</div></main>
   </div>
