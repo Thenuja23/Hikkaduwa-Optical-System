@@ -730,6 +730,31 @@ app.post('/api/invoices/:id/void', requireAdmin, (req, res) => {
   }
 })
 
+app.delete('/api/invoices/:id', requireAdmin, (req, res) => {
+  const invoiceId = Number(req.params.id)
+  try {
+    db.transaction(() => {
+      const invoice = db.prepare('SELECT id, status FROM invoices WHERE id = ?').get(invoiceId) as
+        | { id: number; status: string }
+        | undefined
+      if (!invoice) throw new ApiError('Invoice not found', 404)
+
+      if (invoice.status !== 'Void') {
+        const items = db.prepare('SELECT product_id, quantity FROM invoice_items WHERE invoice_id = ? AND product_id IS NOT NULL').all(invoiceId) as
+          | { product_id: number; quantity: number }[]
+        for (const item of items) {
+          db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(item.quantity, item.product_id)
+        }
+      }
+      db.prepare('DELETE FROM invoices WHERE id = ?').run(invoiceId)
+    })()
+    res.status(204).send()
+  } catch (error) {
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    throw error
+  }
+})
+
 app.get('/api/settings', (_req, res) => {
   res.json(Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map((row: any) => [row.key, row.value])))
 })

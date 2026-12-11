@@ -364,6 +364,12 @@ function InvoicesPage({isAdmin,settings,headerExtra}:{isAdmin:boolean;settings:A
     try{await api(`/api/invoices/${row.id}/void`,{method:'POST'});await load()}
     catch(e:any){setError(e.message)}
   }
+  async function deleteInvoice(row:Data){
+    const note=row.status==='Void'?'':' Product stock will be restored.'
+    if(!window.confirm(`Permanently delete invoice ${row.invoice_number}?${note}`))return
+    try{await api(`/api/invoices/${row.id}`,{method:'DELETE'});await load()}
+    catch(e:any){setError(e.message)}
+  }
   function exportCsv(){
     if(!rows.length)return
     const cell=(value:unknown)=>`"${String(value??'').replaceAll('"','""')}"`
@@ -392,7 +398,7 @@ function InvoicesPage({isAdmin,settings,headerExtra}:{isAdmin:boolean;settings:A
     <div className="panel table-panel"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Cashier</th><th>Method</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th><th></th></tr></thead>
       <tbody>{rows.map(row=>{
         const balance=row.status==='Void'?0:Math.max(0,Number(row.total)-Number(row.paid))
-        return <tr key={row.id}><td>{row.invoice_number}</td><td>{printDate(row.created_at)}</td><td>{row.customer_name||'Walk-in customer'}</td><td>{row.cashier_name||'—'}</td><td>{row.payment_method||'Cash'}</td><td>{money(row.total)}</td><td>{money(row.paid)}</td><td>{money(balance)}</td><td>{row.status}</td><td className="row-actions">{row.status!=='Void'&&balance>0&&<button onClick={()=>openPayment(row)}><CreditCard size={14}/> Pay</button>}<button onClick={()=>printInvoice(row.id)}><Printer size={14}/> Print</button>{isAdmin&&row.status!=='Void'&&<button className="danger-link" onClick={()=>voidInvoice(row)}>Void</button>}</td></tr>
+        return <tr key={row.id}><td>{row.invoice_number}</td><td>{printDate(row.created_at)}</td><td>{row.customer_name||'Walk-in customer'}</td><td>{row.cashier_name||'—'}</td><td>{row.payment_method||'Cash'}</td><td>{money(row.total)}</td><td>{money(row.paid)}</td><td>{money(balance)}</td><td>{row.status}</td><td className="row-actions">{row.status!=='Void'&&balance>0&&<button onClick={()=>openPayment(row)}><CreditCard size={14}/> Pay</button>}<button onClick={()=>printInvoice(row.id)}><Printer size={14}/> Print</button>{isAdmin&&row.status!=='Void'&&<button className="danger-link" onClick={()=>voidInvoice(row)}>Void</button>}{isAdmin&&<button className="danger-link" onClick={()=>deleteInvoice(row)}>Delete</button>}</td></tr>
       })}</tbody>
     </table>{!rows.length&&!error&&<div className="empty-inline">No stored invoices match your filters.</div>}</div>
   </div>

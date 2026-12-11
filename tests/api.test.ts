@@ -187,6 +187,19 @@ describe('Hikkaduwa Optical POS API', () => {
     const dashboard = await request('/api/dashboard', {}, adminToken)
     assert.equal(dashboard.status, 200)
     assert.equal(dashboard.body.salesToday, 0)
+
+    // Staff cannot delete; admin can delete and invoice is removed (stock stays 3 since already voided)
+    const staffDelete = await request(`/api/invoices/${invoice.body.id}`, { method: 'DELETE' }, staffToken)
+    assert.equal(staffDelete.status, 403)
+
+    const adminDelete = await request(`/api/invoices/${invoice.body.id}`, { method: 'DELETE' }, adminToken)
+    assert.equal(adminDelete.status, 204)
+
+    const missing = await request(`/api/invoices/${invoice.body.id}`, {}, adminToken)
+    assert.equal(missing.status, 404)
+
+    products = await request('/api/products', {}, staffToken)
+    assert.equal(products.body.find((p: any) => p.id === product.body.id).stock, 3)
   })
 
   it('rate-limits repeated failed login attempts', async () => {
