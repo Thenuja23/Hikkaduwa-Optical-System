@@ -48,7 +48,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'staff', active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, email TEXT, address TEXT, date_of_birth TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, sku TEXT UNIQUE, category TEXT, brand TEXT, selling_price REAL NOT NULL DEFAULT 0, cost_price REAL NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, reorder_level INTEGER NOT NULL DEFAULT 5, status TEXT DEFAULT 'active', image_url TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-  CREATE TABLE IF NOT EXISTS prescriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, right_sphere TEXT, right_cylinder TEXT, right_axis TEXT, right_add TEXT, left_sphere TEXT, left_cylinder TEXT, left_axis TEXT, left_add TEXT, pd TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id));
+  CREATE TABLE IF NOT EXISTS prescriptions (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, created_by INTEGER, right_sphere TEXT, right_cylinder TEXT, right_axis TEXT, right_add TEXT, left_sphere TEXT, left_cylinder TEXT, left_axis TEXT, left_add TEXT, pd TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id), FOREIGN KEY(created_by) REFERENCES users(id));
   CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, status TEXT DEFAULT 'Pending', item_description TEXT, total REAL NOT NULL DEFAULT 0, paid REAL NOT NULL DEFAULT 0, due_date TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id));
   CREATE TABLE IF NOT EXISTS appointments (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, type TEXT, appointment_date TEXT, appointment_time TEXT, status TEXT DEFAULT 'Scheduled', notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id));
   CREATE TABLE IF NOT EXISTS suppliers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, contact_name TEXT, phone TEXT, email TEXT, address TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -70,6 +70,10 @@ if (!invoiceColumns.some((column) => column.name === 'created_by')) {
 }
 if (!invoiceColumns.some((column) => column.name === 'notes')) {
   db.exec('ALTER TABLE invoices ADD COLUMN notes TEXT')
+}
+const prescriptionColumns = db.pragma('table_info(prescriptions)') as { name: string }[]
+if (!prescriptionColumns.some((column) => column.name === 'created_by')) {
+  db.exec('ALTER TABLE prescriptions ADD COLUMN created_by INTEGER REFERENCES users(id)')
 }
 
 const adminEmail = process.env.INITIAL_ADMIN_EMAIL || 'admin@hikkaduwaoptical.lk'
@@ -168,13 +172,32 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
       return res.json(rows)
     }
     if (table === 'prescriptions') {
+      const from = String(req.query.from || '').trim()
+      const to = String(req.query.to || '').trim()
+      const conditions: string[] = []
+      const params: unknown[] = []
+      if (search) {
+        conditions.push("(COALESCE(c.name, '') LIKE ? OR COALESCE(c.phone, '') LIKE ? OR COALESCE(p.notes, '') LIKE ? OR COALESCE(p.pd, '') LIKE ? OR ('RX-' || p.id) LIKE ?)")
+        const like = `%${search}%`
+        params.push(like, like, like, like, like)
+      }
+      if (from) {
+        conditions.push('date(p.created_at) >= ?')
+        params.push(from)
+      }
+      if (to) {
+        conditions.push('date(p.created_at) <= ?')
+        params.push(to)
+      }
+      const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
       return res.json(db.prepare(`
-        SELECT p.*, c.name AS customer_name
+        SELECT p.*, c.name AS customer_name, c.phone AS customer_phone, u.name AS created_by_name
         FROM prescriptions p
         LEFT JOIN customers c ON c.id = p.customer_id
+        LEFT JOIN users u ON u.id = p.created_by
+        ${where}
         ORDER BY p.id DESC
-        LIMIT 500
-      `).all())
+      `).all(...params))
     }
     res.json(db.prepare(`SELECT * FROM ${table} ORDER BY id DESC LIMIT 500`).all())
   })
@@ -188,6 +211,11 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
       }
       if (!db.prepare('SELECT id FROM customers WHERE id = ?').get(customerId)) {
         return res.status(400).json({ error: 'Selected patient does not exist.' })
+      }
+      const createdBy = Number((req as AuthRequest).user?.id) || null
+      if (createdBy !== null && !keys.includes('created_by')) {
+        keys.push('created_by')
+        req.body.created_by = createdBy
       }
     }
     if (table === 'products' && !String(req.body.image_url || '').trim()) {
@@ -285,9 +313,10 @@ tableRouter('notifications', ['title','message','category','read'])
 
 app.get('/api/prescriptions/:id', (req, res) => {
   const prescription = db.prepare(`
-    SELECT p.*, c.name AS customer_name, c.phone AS customer_phone
+    SELECT p.*, c.name AS customer_name, c.phone AS customer_phone, u.name AS created_by_name
     FROM prescriptions p
     LEFT JOIN customers c ON c.id = p.customer_id
+    LEFT JOIN users u ON u.id = p.created_by
     WHERE p.id = ?
   `).get(req.params.id)
   if (!prescription) return res.status(404).json({ error: 'Prescription not found' })

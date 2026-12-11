@@ -130,6 +130,7 @@ function PrintDialog({type,data,settings,onClose}:{type:'invoice'|'prescription'
             <p><strong>Patient:</strong> {data.customer_name||'Patient not linked'}</p>
             {data.customer_phone&&<p><strong>Phone:</strong> {data.customer_phone}</p>}
             <p><strong>Date:</strong> {printDate(data.created_at)}</p>
+            {data.created_by_name&&<p><strong>Recorded by:</strong> {data.created_by_name}</p>}
           </div>
           <table className="print-table prescription-table"><thead><tr><th>Eye</th><th>SPH</th><th>CYL</th><th>Axis</th><th>ADD</th></tr></thead>
             <tbody>
@@ -195,8 +196,9 @@ function Dashboard({navigate,settings}:{navigate:(p:string)=>void;settings:AppSe
 function Collection({name,isAdmin,settings}:{name:string;isAdmin:boolean;settings:AppSettings}) {
   const c=configs[name];const endpoint=c.endpoint
   const canWrite=isAdmin || !['Products','Suppliers'].includes(name)
-  const [rows,setRows]=useState<Data[]>([]);const [customers,setCustomers]=useState<Data[]>([]);const [search,setSearch]=useState('');const [open,setOpen]=useState(false);const [editing,setEditing]=useState<Data|null>(null);const [error,setError]=useState('')
+  const [rows,setRows]=useState<Data[]>([]);const [customers,setCustomers]=useState<Data[]>([]);const [search,setSearch]=useState('');const [from,setFrom]=useState('');const [to,setTo]=useState('');const [open,setOpen]=useState(false);const [editing,setEditing]=useState<Data|null>(null);const [error,setError]=useState('')
   const hasCustomerField=c.fields.some(f=>f.key==='customer_id')
+  const isPrescriptions=name==='Prescriptions'
   const [prescriptionToPrint,setPrescriptionToPrint]=useState<Data|null>(null)
   const [imageFile,setImageFile]=useState<File|null>(null);const [imageUrl,setImageUrl]=useState('');const [imagePreview,setImagePreview]=useState('')
   const imagePreviewRef=useRef('')
@@ -209,16 +211,42 @@ function Collection({name,isAdmin,settings}:{name:string;isAdmin:boolean;setting
     setError('');setEditing(row);setImageFile(null);setImageUrl(row?.image_url||'');updateImagePreview(row?.image_url||'');setOpen(true)
   }
   function closeEditor(){setOpen(false);setImageFile(null);setImageUrl('');updateImagePreview('')}
+  function buildQuery(q=search,start=from,end=to){
+    const params=new URLSearchParams()
+    if(q.trim())params.set('search',q.trim())
+    if(isPrescriptions&&start)params.set('from',start)
+    if(isPrescriptions&&end)params.set('to',end)
+    const qs=params.toString()
+    return `/api/${endpoint}${qs?`?${qs}`:''}`
+  }
   useEffect(()=>{
     let active=true
-    Promise.all([api(`/api/${endpoint}`),hasCustomerField?api('/api/customers'):Promise.resolve([])])
+    const params=new URLSearchParams()
+    if(isPrescriptions&&search.trim())params.set('search',search.trim())
+    if(isPrescriptions&&from)params.set('from',from)
+    if(isPrescriptions&&to)params.set('to',to)
+    const qs=params.toString()
+    Promise.all([api(`/api/${endpoint}${qs?`?${qs}`:''}`),hasCustomerField?api('/api/customers'):Promise.resolve([])])
       .then(([result,customerRows])=>{if(active){setRows(result);setCustomers(customerRows);setError('')}})
       .catch(e=>{if(active)setError(e.message)})
     return ()=>{active=false}
-  },[endpoint,hasCustomerField])
-  async function load(q=''){
-    try{setRows(await api(`/api/${endpoint}${q?`?search=${encodeURIComponent(q)}`:''}`));setError('')}
+  },[endpoint,hasCustomerField,isPrescriptions,search,from,to])
+  async function load(q=search){
+    try{setRows(await api(buildQuery(q)));setError('')}
     catch(e:any){setError(e.message)}
+  }
+  function exportPrescriptionsCsv(){
+    if(!rows.length)return
+    const cell=(value:unknown)=>`"${String(value??'').replaceAll('"','""')}"`
+    const header=['Ref','Date','Patient','Phone','Recorded by','R SPH','R CYL','R Axis','R ADD','L SPH','L CYL','L Axis','L ADD','PD','Notes']
+    const body=rows.map(r=>[
+      `RX-${r.id}`,printDate(r.created_at),r.customer_name||'',r.customer_phone||'',r.created_by_name||'',
+      r.right_sphere||'',r.right_cylinder||'',r.right_axis||'',r.right_add||'',
+      r.left_sphere||'',r.left_cylinder||'',r.left_axis||'',r.left_add||'',r.pd||'',r.notes||'',
+    ])
+    const csv=[header,...body].map(line=>line.map(cell).join(',')).join('\r\n')
+    const url=URL.createObjectURL(new Blob([`\uFEFF${csv}`],{type:'text/csv;charset=utf-8'}))
+    const link=document.createElement('a');link.href=url;link.download=`prescriptions-${localDate(new Date())}.csv`;link.click();URL.revokeObjectURL(url)
   }
   async function submit(e:FormEvent<HTMLFormElement>){
     e.preventDefault();const fd=new FormData(e.currentTarget);const body:Data={}
@@ -247,9 +275,17 @@ function Collection({name,isAdmin,settings}:{name:string;isAdmin:boolean;setting
     try{setPrescriptionToPrint(await api(`/api/prescriptions/${id}`));setError('')}
     catch(e:any){setError(e.message)}
   }
-  return <div className="page"><div className="page-heading"><div><p className="eyebrow">Management</p><h1>{c.title}</h1></div>{canWrite&&<button className="primary" onClick={()=>openEditor()}><Plus size={17}/>Add new</button>}</div>
+  return <div className="page"><div className="page-heading"><div><p className="eyebrow">{isPrescriptions?'Database archive':'Management'}</p><h1>{isPrescriptions?`Prescriptions (${rows.length})`:c.title}</h1></div><div style={{display:'flex',gap:8}}>{isPrescriptions&&<button className="secondary" onClick={exportPrescriptionsCsv} disabled={!rows.length}><FileDown size={17}/>Export CSV</button>}{canWrite&&<button className="primary" onClick={()=>openEditor()}><Plus size={17}/>Add new</button>}</div></div>
     {error&&<div className="alert" role="alert">{error}</div>}
-    <div className="toolbar"><div className="search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>e.key==='Enter'&&load(search)} placeholder={`Search ${c.title.toLowerCase()}...`}/></div></div>
+    {isPrescriptions
+      ?<section className="panel report-filters">
+        <div className="search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search patient, phone, RX #, PD, notes..."/></div>
+        <div className="report-date-fields">
+          <label>From<input type="date" value={from} max={to||undefined} onChange={e=>setFrom(e.target.value)}/></label>
+          <label>To<input type="date" value={to} min={from||undefined} onChange={e=>setTo(e.target.value)}/></label>
+        </div>
+      </section>
+      :<div className="toolbar"><div className="search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>e.key==='Enter'&&load(search)} placeholder={`Search ${c.title.toLowerCase()}...`}/></div></div>}
     <div className="panel table-panel"><table><thead><tr>{name==='Products'&&<th>Image</th>}{c.fields.slice(0,5).map(f=><th key={f.key}>{name==='Prescriptions'&&f.key==='customer_id'?'Patient':f.label}</th>)}<th></th></tr></thead><tbody>{rows.map(r=><tr key={r.id}>{name==='Products'&&<td>{r.image_url?<img className="product-thumb" src={r.image_url} alt={r.name} loading="lazy"/>:<div className="product-thumb placeholder" aria-label="Image required"><Package size={18}/></div>}</td>}{c.fields.slice(0,5).map(f=><td key={f.key}>{name==='Prescriptions'&&f.key==='customer_id'?r.customer_name||'Patient not linked':r[f.key]??'—'}</td>)}<td className="row-actions">{name==='Prescriptions'&&<button onClick={()=>printPrescription(r.id)}><Printer size={14}/> Print</button>}{canWrite&&<button onClick={()=>openEditor(r)}>Edit</button>}{isAdmin&&<button className="danger-link" onClick={()=>remove(r.id)}>Delete</button>}</td></tr>)}</tbody></table>{!rows.length&&<div className="empty-inline">No records found.</div>}</div>
     {open&&<div className="modal-backdrop" onMouseDown={closeEditor}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>{editing?'Edit':'Add'} {c.title}</h2><button className="icon-button" onClick={closeEditor}><X size={18}/></button></div>{error&&<div className="alert" role="alert">{error}</div>}<form id="collection-form" onSubmit={submit} className="form-grid">{c.fields.map(f=>f.key==='customer_id'?<label key={f.key}>{name==='Prescriptions'?'Patient':'Customer'}<select name={f.key} required={name==='Prescriptions'} defaultValue={editing?.[f.key]??''}><option value="" disabled={name==='Prescriptions'}>{name==='Prescriptions'?'Select a patient':'— No customer / Walk-in —'}</option>{customers.map(cust=><option key={cust.id} value={cust.id}>{cust.name}{cust.phone?` (${cust.phone})`:''}</option>)}</select></label>:f.options?<label key={f.key}>{f.label}<select name={f.key} defaultValue={editing?.[f.key]||f.options[0]}>{f.options.map(o=><option key={o}>{o}</option>)}</select></label>:<label key={f.key}>{f.label}{name==='Products'&&f.key==='sku'&&<small className="field-hint">Leave blank to generate a SKU automatically.</small>}<input name={f.key} type={f.type||'text'} defaultValue={editing?.[f.key]||''}/></label>)}{name==='Products'&&<div className="product-image-field"><div className="product-image-preview">{imagePreview?<img src={imagePreview} alt="Product preview"/>:<Package size={28}/>}</div><label>Product image (required)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>{const file=e.currentTarget.files?.[0];if(!file)return;if(file.size>5*1024*1024){setError('Image must be 5 MB or smaller.');e.currentTarget.value='';return}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){setError('Choose a JPEG, PNG, or WebP image.');e.currentTarget.value='';return}setError('');setImageFile(file);updateImagePreview(URL.createObjectURL(file))}}/></label><small>JPEG, PNG, or WebP; maximum size 5 MB.</small></div>}</form><div className="modal-actions"><button type="button" className="secondary" onClick={closeEditor}>Cancel</button><button type="submit" className="primary" form="collection-form">{editing?'Save changes':'Create record'}</button></div></div></div>}
     {prescriptionToPrint&&<PrintDialog type="prescription" data={prescriptionToPrint} settings={settings} onClose={()=>setPrescriptionToPrint(null)}/>}
