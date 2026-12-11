@@ -707,6 +707,29 @@ app.get('/api/invoices/:id', (req, res) => {
   res.json(invoice)
 })
 
+app.patch('/api/invoices/:id/number', requireAdmin, (req, res) => {
+  const invoiceId = Number(req.params.id)
+  if (!Number.isSafeInteger(invoiceId) || invoiceId <= 0) {
+    return res.status(400).json({ error: 'Invoice ID is invalid' })
+  }
+  const invoiceNumber = typeof req.body?.invoice_number === 'string' ? req.body.invoice_number.trim() : ''
+  if (!/^\d{6}$/.test(invoiceNumber)) {
+    return res.status(400).json({ error: 'Invoice number must contain exactly six digits' })
+  }
+  if (!db.prepare('SELECT id FROM invoices WHERE id = ?').get(invoiceId)) {
+    return res.status(404).json({ error: 'Invoice not found' })
+  }
+  try {
+    db.prepare('UPDATE invoices SET invoice_number = ? WHERE id = ?').run(invoiceNumber, invoiceId)
+  } catch (error: any) {
+    if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'That invoice number is already in use' })
+    }
+    throw error
+  }
+  res.json({ id: invoiceId, invoice_number: invoiceNumber })
+})
+
 app.post('/api/invoices/:id/payments', (req, res) => {
   const invoiceId = Number(req.params.id)
   const amount = Number(req.body?.amount)

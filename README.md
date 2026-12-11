@@ -26,7 +26,7 @@ For production, set a strong `JWT_SECRET` and `INITIAL_ADMIN_PASSWORD` before st
 ## Features
 
 - Dashboard with live database metrics
-- POS and invoice creation
+- POS and invoice creation with automatically generated six-digit invoice numbers and admin-only number editing
 - Product and inventory management
 - Customer management
 - Prescription records

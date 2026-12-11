@@ -212,6 +212,41 @@ describe('Hikkaduwa Optical POS API', () => {
     assert.equal(nextInvoice.status, 201)
     assert.match(nextInvoice.body.invoice_number, /^\d{6}$/)
     assert.notEqual(nextInvoice.body.invoice_number, invoice.body.invoice_number)
+
+    const staffEdit = await request(`/api/invoices/${nextInvoice.body.id}/number`, {
+      method: 'PATCH',
+      body: JSON.stringify({ invoice_number: '123456' }),
+    }, staffToken)
+    assert.equal(staffEdit.status, 403)
+
+    const invalidEdit = await request(`/api/invoices/${nextInvoice.body.id}/number`, {
+      method: 'PATCH',
+      body: JSON.stringify({ invoice_number: '12345' }),
+    }, adminToken)
+    assert.equal(invalidEdit.status, 400)
+
+    const edited = await request(`/api/invoices/${nextInvoice.body.id}/number`, {
+      method: 'PATCH',
+      body: JSON.stringify({ invoice_number: '123456' }),
+    }, adminToken)
+    assert.equal(edited.status, 200)
+    assert.equal(edited.body.invoice_number, '123456')
+
+    const generatedAfterEdit = await request('/api/invoices', {
+      method: 'POST',
+      body: JSON.stringify({
+        paid: 100,
+        items: [{ description: 'Second custom lens service', quantity: 1, unit_price: 100 }],
+      }),
+    }, staffToken)
+    assert.equal(generatedAfterEdit.status, 201)
+    assert.equal(generatedAfterEdit.body.invoice_number, '123457')
+
+    const duplicateEdit = await request(`/api/invoices/${nextInvoice.body.id}/number`, {
+      method: 'PATCH',
+      body: JSON.stringify({ invoice_number: generatedAfterEdit.body.invoice_number }),
+    }, adminToken)
+    assert.equal(duplicateEdit.status, 409)
   })
 
   it('rate-limits repeated failed login attempts', async () => {

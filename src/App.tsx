@@ -356,6 +356,10 @@ function InvoicesPage({isAdmin,settings,headerExtra}:{isAdmin:boolean;settings:A
   const [invoiceToPrint,setInvoiceToPrint]=useState<Data|null>(null)
   const [payingInvoice,setPayingInvoice]=useState<Data|null>(null)
   const [payAmount,setPayAmount]=useState('');const [payMethod,setPayMethod]=useState('Cash')
+  const [numberEditingInvoice,setNumberEditingInvoice]=useState<Data|null>(null)
+  const [invoiceNumberDraft,setInvoiceNumberDraft]=useState('')
+  const [numberEditError,setNumberEditError]=useState('')
+  const [savingInvoiceNumber,setSavingInvoiceNumber]=useState(false)
   const [error,setError]=useState('')
   function buildQuery(){
     const params=new URLSearchParams()
@@ -399,6 +403,21 @@ function InvoicesPage({isAdmin,settings,headerExtra}:{isAdmin:boolean;settings:A
       setPayingInvoice(null);await load()
     }catch(e:any){setError(e.message)}
   }
+  function openInvoiceNumberEditor(row:Data){
+    setNumberEditingInvoice(row)
+    setInvoiceNumberDraft(/^\d{6}$/.test(String(row.invoice_number))?String(row.invoice_number):'')
+    setNumberEditError('')
+  }
+  async function submitInvoiceNumber(e:FormEvent<HTMLFormElement>){
+    e.preventDefault()
+    if(!numberEditingInvoice)return
+    setSavingInvoiceNumber(true);setNumberEditError('')
+    try{
+      await api(`/api/invoices/${numberEditingInvoice.id}/number`,{method:'PATCH',body:JSON.stringify({invoice_number:invoiceNumberDraft})})
+      setNumberEditingInvoice(null);await load()
+    }catch(e:any){setNumberEditError(e.message)}
+    finally{setSavingInvoiceNumber(false)}
+  }
   async function voidInvoice(row:Data){
     if(!window.confirm(`Void invoice ${row.invoice_number}? This will restore product stock and exclude it from revenue.`))return
     try{await api(`/api/invoices/${row.id}/void`,{method:'POST'});await load()}
@@ -438,11 +457,12 @@ function InvoicesPage({isAdmin,settings,headerExtra}:{isAdmin:boolean;settings:A
     <div className="panel table-panel"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Cashier</th><th>Method</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th><th></th></tr></thead>
       <tbody>{rows.map(row=>{
         const balance=row.status==='Void'?0:Math.max(0,Number(row.total)-Number(row.paid))
-        return <tr key={row.id}><td>{row.invoice_number}</td><td>{printDate(row.created_at)}</td><td>{row.customer_name||'Walk-in customer'}</td><td>{row.cashier_name||'—'}</td><td>{row.payment_method||'Cash'}</td><td>{money(row.total)}</td><td>{money(row.paid)}</td><td>{money(balance)}</td><td>{row.status}</td><td className="row-actions">{row.status!=='Void'&&balance>0&&<button onClick={()=>openPayment(row)}><CreditCard size={14}/> Pay</button>}<button onClick={()=>printInvoice(row.id)}><Printer size={14}/> Print</button>{isAdmin&&row.status!=='Void'&&<button className="danger-link" onClick={()=>voidInvoice(row)}>Void</button>}{isAdmin&&<button className="danger-link" onClick={()=>deleteInvoice(row)}>Delete</button>}</td></tr>
+        return <tr key={row.id}><td>{row.invoice_number}</td><td>{printDate(row.created_at)}</td><td>{row.customer_name||'Walk-in customer'}</td><td>{row.cashier_name||'—'}</td><td>{row.payment_method||'Cash'}</td><td>{money(row.total)}</td><td>{money(row.paid)}</td><td>{money(balance)}</td><td>{row.status}</td><td className="row-actions">{row.status!=='Void'&&balance>0&&<button onClick={()=>openPayment(row)}><CreditCard size={14}/> Pay</button>}<button onClick={()=>printInvoice(row.id)}><Printer size={14}/> Print</button>{isAdmin&&<button onClick={()=>openInvoiceNumberEditor(row)}>Edit #</button>}{isAdmin&&row.status!=='Void'&&<button className="danger-link" onClick={()=>voidInvoice(row)}>Void</button>}{isAdmin&&<button className="danger-link" onClick={()=>deleteInvoice(row)}>Delete</button>}</td></tr>
       })}</tbody>
     </table>{!rows.length&&!error&&<div className="empty-inline">No stored invoices match your filters.</div>}</div>
   </div>
   {payingInvoice&&<div className="modal-backdrop" onMouseDown={()=>setPayingInvoice(null)}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>Record payment — {payingInvoice.invoice_number}</h2><button className="icon-button" onClick={()=>setPayingInvoice(null)}><X size={18}/></button></div><form id="payment-form" className="form-grid" onSubmit={submitPayment}><label>Amount ({settings.currency})<input type="number" step="0.01" min="0.01" max={Math.max(0,Number(payingInvoice.total)-Number(payingInvoice.paid)).toFixed(2)} value={payAmount} onChange={e=>setPayAmount(e.target.value)} required/></label><label>Payment method<select value={payMethod} onChange={e=>setPayMethod(e.target.value)}><option>Cash</option><option>Card</option><option>Bank Transfer</option></select></label></form><div className="modal-actions"><button type="button" className="secondary" onClick={()=>setPayingInvoice(null)}>Cancel</button><button type="submit" className="primary" form="payment-form">Save payment</button></div></div></div>}
+  {numberEditingInvoice&&<div className="modal-backdrop" onMouseDown={()=>setNumberEditingInvoice(null)}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="invoice-number-title" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2 id="invoice-number-title">Edit invoice number</h2><button className="icon-button" aria-label="Close dialog" onClick={()=>setNumberEditingInvoice(null)}><X size={18}/></button></div><p className="muted">Current number: {numberEditingInvoice.invoice_number}</p>{numberEditError&&<div className="alert" role="alert">{numberEditError}</div>}<form id="invoice-number-form" className="form-grid" onSubmit={submitInvoiceNumber}><label>New invoice number<input type="text" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={invoiceNumberDraft} onChange={e=>setInvoiceNumberDraft(e.target.value)} placeholder="000123" required/><small className="field-hint">Enter exactly six digits. Invoice numbers must be unique.</small></label></form><div className="modal-actions"><button type="button" className="secondary" onClick={()=>setNumberEditingInvoice(null)} disabled={savingInvoiceNumber}>Cancel</button><button type="submit" className="primary" form="invoice-number-form" disabled={savingInvoiceNumber}>{savingInvoiceNumber?'Saving…':'Save number'}</button></div></div></div>}
   {invoiceToPrint&&<PrintDialog type="invoice" data={invoiceToPrint} settings={settings} onClose={()=>setInvoiceToPrint(null)}/>}</>
 }
 
