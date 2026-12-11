@@ -157,11 +157,29 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
       const rows = db.prepare(`SELECT * FROM ${table} WHERE ${clause} ORDER BY id DESC LIMIT 500`).all(...searchFields.map(() => `%${search}%`))
       return res.json(rows)
     }
+    if (table === 'prescriptions') {
+      return res.json(db.prepare(`
+        SELECT p.*, c.name AS customer_name
+        FROM prescriptions p
+        LEFT JOIN customers c ON c.id = p.customer_id
+        ORDER BY p.id DESC
+        LIMIT 500
+      `).all())
+    }
     res.json(db.prepare(`SELECT * FROM ${table} ORDER BY id DESC LIMIT 500`).all())
   })
   app.post(`/api/${table}`, ...writeMiddleware, (req, res) => {
     const keys = allowed.filter((key) => req.body[key] !== undefined)
     if (!keys.length) return res.status(400).json({ error: 'No valid fields supplied' })
+    if (table === 'prescriptions') {
+      const customerId = Number(req.body.customer_id)
+      if (!Number.isSafeInteger(customerId) || customerId <= 0) {
+        return res.status(400).json({ error: 'Select a patient before saving a prescription.' })
+      }
+      if (!db.prepare('SELECT id FROM customers WHERE id = ?').get(customerId)) {
+        return res.status(400).json({ error: 'Selected patient does not exist.' })
+      }
+    }
     if (table === 'products' && !String(req.body.image_url || '').trim()) {
       return res.status(400).json({ error: 'A product image is required' })
     }
@@ -195,6 +213,19 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
   app.put(`/api/${table}/:id`, ...writeMiddleware, (req, res) => {
     const keys = allowed.filter((key) => req.body[key] !== undefined)
     if (!keys.length) return res.status(400).json({ error: 'No valid fields supplied' })
+    if (table === 'prescriptions') {
+      const current = db.prepare('SELECT customer_id FROM prescriptions WHERE id = ?').get(req.params.id) as
+        | { customer_id: number | null }
+        | undefined
+      if (!current) return res.status(404).json({ error: 'Record not found' })
+      const customerId = Number(req.body.customer_id ?? current.customer_id)
+      if (!Number.isSafeInteger(customerId) || customerId <= 0) {
+        return res.status(400).json({ error: 'Select a patient before saving a prescription.' })
+      }
+      if (!db.prepare('SELECT id FROM customers WHERE id = ?').get(customerId)) {
+        return res.status(400).json({ error: 'Selected patient does not exist.' })
+      }
+    }
     if (table === 'products') {
       const current = db.prepare('SELECT image_url FROM products WHERE id = ?').get(req.params.id) as { image_url: string | null } | undefined
       if (!current) return res.status(404).json({ error: 'Record not found' })
