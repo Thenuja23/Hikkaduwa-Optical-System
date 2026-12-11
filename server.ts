@@ -18,6 +18,13 @@ const jwtSecret = process.env.JWT_SECRET || 'development-only-change-before-prod
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET must be set in production')
 }
+app.disable('x-powered-by')
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'DENY')
+  res.setHeader('Referrer-Policy', 'same-origin')
+  next()
+})
 const corsOrigins = process.env.CORS_ORIGIN
   ? process.env.CORS_ORIGIN.split(',').map((origin) => origin.trim()).filter(Boolean)
   : null
@@ -684,6 +691,11 @@ if (fs.existsSync(distIndex)) {
     res.sendFile(distIndex)
   })
 }
+
+app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error('Unhandled API error', err)
+  res.status(err?.status || 500).json({ error: 'Internal server error' })
+})
 
 export function resetLoginAttempts() {
   loginAttempts.clear()
