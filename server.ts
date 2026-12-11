@@ -605,7 +605,18 @@ app.post('/api/invoices', (req, res) => {
         if (!result.changes) throw new ApiError('Stock changed during checkout; refresh and try again', 409)
       }
 
-      const invoiceNumber = `INV-${randomUUID().toUpperCase()}`
+      const { next: nextInvoiceNumber } = db.prepare(`
+        SELECT MAX(current_number) + 1 AS next
+        FROM (
+          SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'invoices'), 0) AS current_number
+          UNION ALL
+          SELECT COALESCE(MAX(CAST(invoice_number AS INTEGER)), 0)
+          FROM invoices
+          WHERE length(invoice_number) = 6 AND invoice_number NOT GLOB '*[^0-9]*'
+        )
+      `).get() as { next: number }
+      if (nextInvoiceNumber > 999999) throw new ApiError('Six-digit invoice number capacity has been reached', 409)
+      const invoiceNumber = String(nextInvoiceNumber).padStart(6, '0')
       const method = String(payment_method || 'Cash')
       const status = paidAmount >= total ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid'
       const result = db.prepare('INSERT INTO invoices (invoice_number,customer_id,created_by,subtotal,discount,tax,total,paid,payment_method,status,notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)')

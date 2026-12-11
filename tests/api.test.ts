@@ -141,6 +141,7 @@ describe('Hikkaduwa Optical POS API', () => {
       }),
     }, staffToken)
     assert.equal(invoice.status, 201)
+    assert.match(invoice.body.invoice_number, /^\d{6}$/)
     assert.equal(invoice.body.total, 29500)
     assert.equal(invoice.body.status, 'Partial')
     assert.equal(invoice.body.payment_method, 'Card')
@@ -200,6 +201,17 @@ describe('Hikkaduwa Optical POS API', () => {
 
     products = await request('/api/products', {}, staffToken)
     assert.equal(products.body.find((p: any) => p.id === product.body.id).stock, 3)
+
+    const nextInvoice = await request('/api/invoices', {
+      method: 'POST',
+      body: JSON.stringify({
+        paid: 100,
+        items: [{ description: 'Custom lens service', quantity: 1, unit_price: 100 }],
+      }),
+    }, staffToken)
+    assert.equal(nextInvoice.status, 201)
+    assert.match(nextInvoice.body.invoice_number, /^\d{6}$/)
+    assert.notEqual(nextInvoice.body.invoice_number, invoice.body.invoice_number)
   })
 
   it('rate-limits repeated failed login attempts', async () => {
