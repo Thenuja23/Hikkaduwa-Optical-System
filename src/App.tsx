@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { LayoutDashboard, ShoppingCart, Package, Users, Eye, ClipboardList, CalendarDays, WalletCards, Truck, BarChart3, ShieldCheck, Bell, Settings, Search, Plus, Moon, Sun, LogOut, Menu, X, TrendingUp, AlertTriangle, Printer, RotateCcw, FileDown, Trash2, Download, CreditCard } from 'lucide-react'
 import './App.css'
@@ -104,6 +104,7 @@ function PrintDialog({type,data,settings,onClose}:{type:'invoice'|'prescription'
             <p><strong>Date:</strong> {printDate(data.created_at)}</p>
             <p><strong>Customer:</strong> {data.customer_name||'Walk-in customer'}</p>
             <p><strong>Method:</strong> {data.payment_method||'Cash'}</p>
+            {data.cashier_name&&<p><strong>Cashier:</strong> {data.cashier_name}</p>}
           </div>
           <table className="print-table"><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead>
             <tbody>{data.items?.map((item:Data,index:number)=><tr key={`${item.description}-${index}`}><td>{item.description}</td><td>{item.quantity}</td><td>{money(item.unit_price)}</td><td>{money(item.line_total)}</td></tr>)}</tbody>
@@ -117,6 +118,11 @@ function PrintDialog({type,data,settings,onClose}:{type:'invoice'|'prescription'
             <p><span>Balance due</span><strong>{money(Math.max(0,Number(data.total)-Number(data.paid)))}</strong></p>
           </div>
           <p className="print-status">Payment status: {data.status}</p>
+          {data.notes&&<p className="print-notes"><strong>Notes:</strong> {data.notes}</p>}
+          {Array.isArray(data.payments)&&data.payments.length>0&&<div className="print-payments">
+            <strong>Payment history</strong>
+            {data.payments.map((p:Data)=><p key={p.id}><span>{printDate(p.created_at)} · {p.payment_method}{p.received_by_name?` (${p.received_by_name})`:''}</span><strong>{money(p.amount)}</strong></p>)}
+          </div>}
         </>:<>
           <h2>Prescription</h2>
           <div className="print-meta">
@@ -250,10 +256,11 @@ function Collection({name,isAdmin,settings}:{name:string;isAdmin:boolean;setting
   </div>
 }
 
-function POS({settings}:{settings:AppSettings}) {
+function POS({isAdmin,settings}:{isAdmin:boolean;settings:AppSettings}) {
+  const [tab,setTab]=useState<'new'|'saved'>('new')
   const [products,setProducts]=useState<Data[]>([]);const [customers,setCustomers]=useState<Data[]>([]);const [cart,setCart]=useState<Data[]>([])
   const [productSearch,setProductSearch]=useState('');const [customer,setCustomer]=useState('');const [paymentMethod,setPaymentMethod]=useState('Cash')
-  const [paid,setPaid]=useState(0);const [discount,setDiscount]=useState(0);const [tax,setTax]=useState(0)
+  const [paid,setPaid]=useState(0);const [discount,setDiscount]=useState(0);const [tax,setTax]=useState(0);const [notes,setNotes]=useState('')
   const [error,setError]=useState('');const [invoiceToPrint,setInvoiceToPrint]=useState<Data|null>(null)
   const money=(value:number)=>formatMoney(value,settings.currency)
   async function refreshProducts(){
@@ -272,6 +279,9 @@ function POS({settings}:{settings:AppSettings}) {
       .catch(e=>{if(active)setError(e.message)})
     return ()=>{active=false}
   },[])
+  if(tab==='saved'){
+    return <InvoicesPage isAdmin={isAdmin} settings={settings} headerExtra={<button className="primary" onClick={()=>setTab('new')}><ShoppingCart size={17}/>New sale</button>}/>
+  }
   const query=productSearch.trim().toLowerCase()
   const filteredProducts=query
     ? products.filter(p=>[p.name,p.sku,p.brand,p.category].some(v=>String(v||'').toLowerCase().includes(query)))
@@ -281,9 +291,9 @@ function POS({settings}:{settings:AppSettings}) {
   async function checkout(){
     if(!cart.length)return
     try{
-      const invoice=await api('/api/invoices',{method:'POST',body:JSON.stringify({customer_id:customer||null,discount:Number(discount||0),tax:Number(tax||0),paid:Number(paid||0),payment_method:paymentMethod,items:cart.map(i=>({product_id:i.id,description:i.name,quantity:i.quantity,unit_price:i.selling_price}))})})
+      const invoice=await api('/api/invoices',{method:'POST',body:JSON.stringify({customer_id:customer||null,discount:Number(discount||0),tax:Number(tax||0),paid:Number(paid||0),payment_method:paymentMethod,notes,items:cart.map(i=>({product_id:i.id,description:i.name,quantity:i.quantity,unit_price:i.selling_price}))})})
       setInvoiceToPrint(invoice)
-      setCart([]);setPaid(0);setDiscount(0);setTax(0);setError('')
+      setCart([]);setPaid(0);setDiscount(0);setTax(0);setNotes('');setError('')
       await refreshProducts()
     }catch(e:any){setError(e.message)}
   }
@@ -294,28 +304,45 @@ function POS({settings}:{settings:AppSettings}) {
     setCart(c=>{const found=c.find(i=>i.id===p.id);return found?c.map(i=>i.id===p.id?{...i,quantity:i.quantity+1}:i):[...c,{...p,quantity:1}]})
   }
   function removeItem(id:number){setCart(c=>c.filter(i=>i.id!==id))}
-  return <><div className="page"><div className="page-heading"><div><p className="eyebrow">Point of sale</p><h1>New invoice</h1></div></div><div className="pos-layout"><div className="panel pos-products"><div className="toolbar"><div className="search"><Search size={17}/><input value={productSearch} onChange={e=>setProductSearch(e.target.value)} placeholder="Search by name, SKU, or brand..."/></div></div><div className="product-grid">{filteredProducts.map(p=><button className="product-card" key={p.id} onClick={()=>add(p)}><div className="pos-product-image">{p.image_url?<img src={p.image_url} alt={p.name} loading="lazy"/>:<Package size={28}/>}</div><span>{p.category||'Optical'} · {p.stock} in stock</span><strong>{p.name}</strong><b>{money(p.selling_price)}</b></button>)}</div>{!filteredProducts.length&&<div className="empty-inline">{products.length?'No matching products found.':'Add products before creating a sale.'}</div>}</div>
+  return <><div className="page"><div className="page-heading"><div><p className="eyebrow">Point of sale</p><h1>New invoice</h1></div><button className="secondary" onClick={()=>setTab('saved')}><ClipboardList size={17}/>Saved invoices</button></div><div className="pos-layout"><div className="panel pos-products"><div className="toolbar"><div className="search"><Search size={17}/><input value={productSearch} onChange={e=>setProductSearch(e.target.value)} placeholder="Search by name, SKU, or brand..."/></div></div><div className="product-grid">{filteredProducts.map(p=><button className="product-card" key={p.id} onClick={()=>add(p)}><div className="pos-product-image">{p.image_url?<img src={p.image_url} alt={p.name} loading="lazy"/>:<Package size={28}/>}</div><span>{p.category||'Optical'} · {p.stock} in stock</span><strong>{p.name}</strong><b>{money(p.selling_price)}</b></button>)}</div>{!filteredProducts.length&&<div className="empty-inline">{products.length?'No matching products found.':'Add products before creating a sale.'}</div>}</div>
     <div className="panel cart"><h3>Current sale</h3>{error&&<div className="alert" role="alert">{error}</div>}<label>Customer<select value={customer} onChange={e=>setCustomer(e.target.value)}><option value="">Walk-in customer</option>{customers.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select></label><div className="cart-items">{cart.map(i=><div className="cart-row" key={i.id}><div><strong>{i.name}</strong><small>{money(i.selling_price)}</small></div><div className="qty"><button type="button" onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:Math.max(1,x.quantity-1)}:x))}>−</button><span>{i.quantity}</span><button type="button" disabled={i.quantity>=Number(i.stock)} onClick={()=>setCart(cart.map(x=>x.id===i.id?{...x,quantity:x.quantity+1}:x))}>+</button><button type="button" className="danger-link" title="Remove item" onClick={()=>removeItem(i.id)}><Trash2 size={14}/></button></div></div>)}</div>
-    <div className="totals"><label>Payment method<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option>Cash</option><option>Card</option><option>Bank Transfer</option></select></label><label>Discount<input type="number" min="0" step="0.01" value={discount} onChange={e=>setDiscount(Number(e.target.value))}/></label><label>Tax<input type="number" min="0" step="0.01" value={tax} onChange={e=>setTax(Number(e.target.value))}/></label><label>Amount paid<input type="number" min="0" step="0.01" value={paid} onChange={e=>setPaid(Number(e.target.value))}/></label><div><span>Subtotal</span><strong>{money(subtotal)}</strong></div><div className="grand"><span>Total</span><strong>{money(total)}</strong></div></div><button className="primary checkout" onClick={checkout} disabled={!cart.length}>Complete sale</button></div></div></div>{invoiceToPrint&&<PrintDialog type="invoice" data={invoiceToPrint} settings={settings} onClose={()=>setInvoiceToPrint(null)}/>}</>
+    <div className="totals"><label>Payment method<select value={paymentMethod} onChange={e=>setPaymentMethod(e.target.value)}><option>Cash</option><option>Card</option><option>Bank Transfer</option></select></label><label>Discount<input type="number" min="0" step="0.01" value={discount} onChange={e=>setDiscount(Number(e.target.value))}/></label><label>Tax<input type="number" min="0" step="0.01" value={tax} onChange={e=>setTax(Number(e.target.value))}/></label><label>Amount paid<input type="number" min="0" step="0.01" value={paid} onChange={e=>setPaid(Number(e.target.value))}/></label><label style={{width:'98%'}}>Notes (optional)<input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Prescription ref, delivery note..."/></label><div><span>Subtotal</span><strong>{money(subtotal)}</strong></div><div className="grand"><span>Total</span><strong>{money(total)}</strong></div></div><button className="primary checkout" onClick={checkout} disabled={!cart.length}>Complete sale</button></div></div></div>{invoiceToPrint&&<PrintDialog type="invoice" data={invoiceToPrint} settings={settings} onClose={()=>setInvoiceToPrint(null)}/>}</>
 }
 
-function InvoicesPage({isAdmin,settings}:{isAdmin:boolean;settings:AppSettings}) {
+function InvoicesPage({isAdmin,settings,headerExtra}:{isAdmin:boolean;settings:AppSettings;headerExtra?:ReactNode}) {
   const [rows,setRows]=useState<Data[]>([])
+  const [search,setSearch]=useState('');const [statusFilter,setStatusFilter]=useState('All')
+  const [from,setFrom]=useState('');const [to,setTo]=useState('')
   const [invoiceToPrint,setInvoiceToPrint]=useState<Data|null>(null)
   const [payingInvoice,setPayingInvoice]=useState<Data|null>(null)
   const [payAmount,setPayAmount]=useState('');const [payMethod,setPayMethod]=useState('Cash')
   const [error,setError]=useState('')
+  function buildQuery(){
+    const params=new URLSearchParams()
+    if(search.trim())params.set('search',search.trim())
+    if(statusFilter&&statusFilter!=='All')params.set('status',statusFilter)
+    if(from)params.set('from',from)
+    if(to)params.set('to',to)
+    const qs=params.toString()
+    return qs?`/api/invoices?${qs}`:'/api/invoices'
+  }
   async function load(){
-    try{setRows(await api('/api/invoices'));setError('')}
+    try{setRows(await api(buildQuery()));setError('')}
     catch(e:any){setError(e.message)}
   }
   useEffect(()=>{
     let active=true
-    api('/api/invoices')
-      .then(result=>{if(active)setRows(result)})
+    const params=new URLSearchParams()
+    if(search.trim())params.set('search',search.trim())
+    if(statusFilter&&statusFilter!=='All')params.set('status',statusFilter)
+    if(from)params.set('from',from)
+    if(to)params.set('to',to)
+    const qs=params.toString()
+    api(qs?`/api/invoices?${qs}`:'/api/invoices')
+      .then(result=>{if(active){setRows(result);setError('')}})
       .catch(e=>{if(active)setError(e.message)})
     return ()=>{active=false}
-  },[])
+  },[search,statusFilter,from,to])
   async function printInvoice(id:number){
     try{setInvoiceToPrint(await api(`/api/invoices/${id}`));setError('')}
     catch(e:any){setError(e.message)}
@@ -337,16 +364,37 @@ function InvoicesPage({isAdmin,settings}:{isAdmin:boolean;settings:AppSettings})
     try{await api(`/api/invoices/${row.id}/void`,{method:'POST'});await load()}
     catch(e:any){setError(e.message)}
   }
+  function exportCsv(){
+    if(!rows.length)return
+    const cell=(value:unknown)=>`"${String(value??'').replaceAll('"','""')}"`
+    const header=['Invoice','Date','Customer','Cashier','Method','Subtotal','Discount','Tax','Total','Paid','Balance','Status','Notes']
+    const body=rows.map(r=>[
+      r.invoice_number,printDate(r.created_at),r.customer_name||'Walk-in customer',r.cashier_name||'',
+      r.payment_method||'Cash',r.subtotal,r.discount,r.tax,r.total,r.paid,
+      r.status==='Void'?0:Math.max(0,Number(r.total)-Number(r.paid)),r.status,r.notes||'',
+    ])
+    const csv=[header,...body].map(line=>line.map(cell).join(',')).join('\r\n')
+    const url=URL.createObjectURL(new Blob([`\uFEFF${csv}`],{type:'text/csv;charset=utf-8'}))
+    const link=document.createElement('a');link.href=url;link.download=`invoices-${localDate(new Date())}.csv`;link.click();URL.revokeObjectURL(url)
+  }
   const money=(value:number)=>formatMoney(value,settings.currency)
   return <><div className="page">
-    <div className="page-heading"><div><p className="eyebrow">Sales</p><h1>Invoices</h1></div></div>
+    <div className="page-heading"><div><p className="eyebrow">Database archive</p><h1>Saved Invoices ({rows.length})</h1></div><div style={{display:'flex',gap:8}}><button className="secondary" onClick={exportCsv} disabled={!rows.length}><FileDown size={17}/>Export CSV</button>{headerExtra}</div></div>
     {error&&<div className="alert" role="alert">{error}</div>}
-    <div className="panel table-panel"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Method</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th><th></th></tr></thead>
+    <section className="panel report-filters">
+      <div className="search"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search invoice #, customer, method, notes..."/></div>
+      <div className="report-date-fields">
+        <label>Status<select value={statusFilter} onChange={e=>setStatusFilter(e.target.value)} style={{height:38,border:'1px solid var(--line)',borderRadius:8,padding:'0 10px',background:'var(--panel)',color:'var(--text)'}}><option>All</option><option>Paid</option><option>Partial</option><option>Unpaid</option><option>Void</option></select></label>
+        <label>From<input type="date" value={from} max={to||undefined} onChange={e=>setFrom(e.target.value)}/></label>
+        <label>To<input type="date" value={to} min={from||undefined} onChange={e=>setTo(e.target.value)}/></label>
+      </div>
+    </section>
+    <div className="panel table-panel"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Cashier</th><th>Method</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th><th></th></tr></thead>
       <tbody>{rows.map(row=>{
         const balance=row.status==='Void'?0:Math.max(0,Number(row.total)-Number(row.paid))
-        return <tr key={row.id}><td>{row.invoice_number}</td><td>{printDate(row.created_at)}</td><td>{row.customer_name||'Walk-in customer'}</td><td>{row.payment_method||'Cash'}</td><td>{money(row.total)}</td><td>{money(row.paid)}</td><td>{money(balance)}</td><td>{row.status}</td><td className="row-actions">{row.status!=='Void'&&balance>0&&<button onClick={()=>openPayment(row)}><CreditCard size={14}/> Pay</button>}<button onClick={()=>printInvoice(row.id)}><Printer size={14}/> Print</button>{isAdmin&&row.status!=='Void'&&<button className="danger-link" onClick={()=>voidInvoice(row)}>Void</button>}</td></tr>
+        return <tr key={row.id}><td>{row.invoice_number}</td><td>{printDate(row.created_at)}</td><td>{row.customer_name||'Walk-in customer'}</td><td>{row.cashier_name||'—'}</td><td>{row.payment_method||'Cash'}</td><td>{money(row.total)}</td><td>{money(row.paid)}</td><td>{money(balance)}</td><td>{row.status}</td><td className="row-actions">{row.status!=='Void'&&balance>0&&<button onClick={()=>openPayment(row)}><CreditCard size={14}/> Pay</button>}<button onClick={()=>printInvoice(row.id)}><Printer size={14}/> Print</button>{isAdmin&&row.status!=='Void'&&<button className="danger-link" onClick={()=>voidInvoice(row)}>Void</button>}</td></tr>
       })}</tbody>
-    </table>{!rows.length&&!error&&<div className="empty-inline">No invoices have been recorded yet.</div>}</div>
+    </table>{!rows.length&&!error&&<div className="empty-inline">No stored invoices match your filters.</div>}</div>
   </div>
   {payingInvoice&&<div className="modal-backdrop" onMouseDown={()=>setPayingInvoice(null)}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>Record payment — {payingInvoice.invoice_number}</h2><button className="icon-button" onClick={()=>setPayingInvoice(null)}><X size={18}/></button></div><form id="payment-form" className="form-grid" onSubmit={submitPayment}><label>Amount ({settings.currency})<input type="number" step="0.01" min="0.01" max={Math.max(0,Number(payingInvoice.total)-Number(payingInvoice.paid)).toFixed(2)} value={payAmount} onChange={e=>setPayAmount(e.target.value)} required/></label><label>Payment method<select value={payMethod} onChange={e=>setPayMethod(e.target.value)}><option>Cash</option><option>Card</option><option>Bank Transfer</option></select></label></form><div className="modal-actions"><button type="button" className="secondary" onClick={()=>setPayingInvoice(null)}>Cancel</button><button type="submit" className="primary" form="payment-form">Save payment</button></div></div></div>}
   {invoiceToPrint&&<PrintDialog type="invoice" data={invoiceToPrint} settings={settings} onClose={()=>setInvoiceToPrint(null)}/>}</>
@@ -583,11 +631,11 @@ function App(){
   function logout(){localStorage.removeItem('optical-token');localStorage.removeItem('optical-user');setSession(null)}
   if(!session)return <Login onLogin={login}/>
   const activePage=visibleNav.some(([label])=>label===page)?page:'Dashboard'
-  const content=activePage==='Dashboard'?<Dashboard navigate={setPage} settings={settings}/>:activePage==='POS & Invoices'?<POS settings={settings}/>:activePage==='Finance'?<InvoicesPage isAdmin={isAdmin} settings={settings}/>:activePage==='Reports'?<ReportsPage settings={settings}/>:activePage==='Employees'?<EmployeesPage/>:activePage==='Settings'?<SettingsPage key={`${settings.businessName}:${settings.currency}`} isAdmin={isAdmin} settings={settings} onSettingsChange={setSettings}/>:configs[activePage]?<Collection name={activePage} isAdmin={isAdmin} settings={settings}/>:<SimplePage name={activePage}/>
+  const content=activePage==='Dashboard'?<Dashboard navigate={setPage} settings={settings}/>:activePage==='POS & Invoices'?<POS isAdmin={isAdmin} settings={settings}/>:activePage==='Finance'?<InvoicesPage isAdmin={isAdmin} settings={settings}/>:activePage==='Reports'?<ReportsPage settings={settings}/>:activePage==='Employees'?<EmployeesPage/>:activePage==='Settings'?<SettingsPage key={`${settings.businessName}:${settings.currency}`} isAdmin={isAdmin} settings={settings} onSettingsChange={setSettings}/>:configs[activePage]?<Collection name={activePage} isAdmin={isAdmin} settings={settings}/>:<SimplePage name={activePage}/>
   const matchingNav=visibleNav.filter(([label])=>label.toLowerCase().includes(quickQuery.trim().toLowerCase()))
   return <div className={dark?'app dark':'app'}>
     <aside className={menu?'sidebar open':'sidebar'}>
-      <div className="brand"><img src="/hikkaduwa-optical-logo.png" alt={settings.businessName}/></div>
+      <div className="brand"><img src="/hikkaduwa-optical-logo.png" alt={settings.businessName}/><button className="close-menu" aria-label="Close navigation" onClick={()=>setMenu(false)}><X size={18}/></button></div>
       <nav>{visibleNav.map(([label,Icon])=>{const I=Icon;return <button key={label} className={activePage===label?'active':''} onClick={()=>{setPage(label);setMenu(false)}}><I size={18}/><span>{label}</span></button>})}</nav>
       <div className="powered-by">
         <small>Management system created by</small>
@@ -595,6 +643,7 @@ function App(){
       </div>
       <div className="profile"><div className="avatar">{session.name?.[0]||'A'}</div><div><strong>{session.name}</strong><span>{session.role}</span></div><button className="icon-button" onClick={logout} title="Sign out"><LogOut size={17}/></button></div>
     </aside>
+    {menu&&<button className="sidebar-backdrop" aria-label="Close navigation" onClick={()=>setMenu(false)}/>}
     <main><header><button className="menu-button" onClick={()=>setMenu(true)}><Menu size={20}/></button><button type="button" className="top-search" onClick={()=>{setQuickJumpOpen(true);setQuickQuery('')}}><Search size={16}/><span>Jump to page...</span><kbd>⌘ K</kbd></button><div className="header-actions"><button className="icon-button" onClick={()=>setDark(v=>!v)} title="Toggle theme">{dark?<Sun size={18}/>:<Moon size={18}/>}</button><button className="icon-button" onClick={()=>setPage('Notifications')} title="Notifications"><Bell size={18}/></button></div></header><div className="content">{content}</div></main>
     {quickJumpOpen&&<div className="modal-backdrop" onMouseDown={()=>setQuickJumpOpen(false)}><div className="modal" onMouseDown={e=>e.stopPropagation()}><div className="modal-head"><h2>Jump to page</h2><button className="icon-button" onClick={()=>setQuickJumpOpen(false)}><X size={18}/></button></div><div className="toolbar" style={{marginTop:14}}><div className="search" style={{width:'100%'}}><Search size={17}/><input autoFocus value={quickQuery} onChange={e=>setQuickQuery(e.target.value)} placeholder="Type a page name..."/></div></div><div className="stock-list">{matchingNav.map(([label,Icon])=>{const I=Icon;return <button type="button" key={label} className="stock-row" style={{width:'100%',background:'transparent',border:0,borderTop:'1px solid var(--line)',color:'var(--text)',cursor:'pointer'}} onClick={()=>{setPage(label);setQuickJumpOpen(false)}}><span style={{display:'flex',alignItems:'center',gap:10}}><I size={16}/>{label}</span></button>})}</div></div></div>}
   </div>

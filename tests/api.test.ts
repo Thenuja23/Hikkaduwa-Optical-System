@@ -136,6 +136,7 @@ describe('Hikkaduwa Optical POS API', () => {
         tax: 500,
         paid: 5000,
         payment_method: 'Card',
+        notes: 'Frame pickup Friday',
         items: [{ product_id: product.body.id, quantity: 2 }],
       }),
     }, staffToken)
@@ -143,11 +144,15 @@ describe('Hikkaduwa Optical POS API', () => {
     assert.equal(invoice.body.total, 29500)
     assert.equal(invoice.body.status, 'Partial')
     assert.equal(invoice.body.payment_method, 'Card')
+    assert.equal(invoice.body.notes, 'Frame pickup Friday')
+    assert.equal(invoice.body.cashier_name, 'Cashier One')
+    assert.equal(invoice.body.payments.length, 1)
+    assert.equal(invoice.body.payments[0].amount, 5000)
 
     let products = await request('/api/products', {}, staffToken)
     assert.equal(products.body.find((p: any) => p.id === product.body.id).stock, 1)
 
-    // Follow-up payment settles invoice
+    // Follow-up payment settles invoice and appends to payment ledger
     const followUp = await request(`/api/invoices/${invoice.body.id}/payments`, {
       method: 'POST',
       body: JSON.stringify({ amount: 24500, payment_method: 'Cash' }),
@@ -155,6 +160,13 @@ describe('Hikkaduwa Optical POS API', () => {
     assert.equal(followUp.status, 200)
     assert.equal(followUp.body.status, 'Paid')
     assert.equal(followUp.body.paid, 29500)
+    assert.equal(followUp.body.payments.length, 2)
+
+    // Search & status filters find stored invoice
+    const filtered = await request('/api/invoices?search=pickup&status=Paid', {}, staffToken)
+    assert.equal(filtered.status, 200)
+    assert.equal(filtered.body.length, 1)
+    assert.equal(filtered.body[0].id, invoice.body.id)
 
     // Referenced product cannot be hard-deleted (returns 409 instead of 500)
     const delUsedProduct = await request(`/api/products/${product.body.id}`, { method: 'DELETE' }, adminToken)

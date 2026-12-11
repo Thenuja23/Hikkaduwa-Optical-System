@@ -53,8 +53,9 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS appointments (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, type TEXT, appointment_date TEXT, appointment_time TEXT, status TEXT DEFAULT 'Scheduled', notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id));
   CREATE TABLE IF NOT EXISTS suppliers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, contact_name TEXT, phone TEXT, email TEXT, address TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier_id INTEGER, reference TEXT, status TEXT DEFAULT 'Ordered', total REAL NOT NULL DEFAULT 0, purchase_date TEXT, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(supplier_id) REFERENCES suppliers(id));
-  CREATE TABLE IF NOT EXISTS invoices (id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_number TEXT UNIQUE NOT NULL, customer_id INTEGER, subtotal REAL NOT NULL DEFAULT 0, discount REAL NOT NULL DEFAULT 0, tax REAL NOT NULL DEFAULT 0, total REAL NOT NULL DEFAULT 0, paid REAL NOT NULL DEFAULT 0, payment_method TEXT, status TEXT DEFAULT 'Paid', created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id));
+  CREATE TABLE IF NOT EXISTS invoices (id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_number TEXT UNIQUE NOT NULL, customer_id INTEGER, created_by INTEGER, subtotal REAL NOT NULL DEFAULT 0, discount REAL NOT NULL DEFAULT 0, tax REAL NOT NULL DEFAULT 0, total REAL NOT NULL DEFAULT 0, paid REAL NOT NULL DEFAULT 0, payment_method TEXT, status TEXT DEFAULT 'Paid', notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(customer_id) REFERENCES customers(id), FOREIGN KEY(created_by) REFERENCES users(id));
   CREATE TABLE IF NOT EXISTS invoice_items (id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_id INTEGER NOT NULL, product_id INTEGER, description TEXT NOT NULL, quantity INTEGER NOT NULL DEFAULT 1, unit_price REAL NOT NULL DEFAULT 0, FOREIGN KEY(invoice_id) REFERENCES invoices(id) ON DELETE CASCADE, FOREIGN KEY(product_id) REFERENCES products(id));
+  CREATE TABLE IF NOT EXISTS invoice_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_id INTEGER NOT NULL, amount REAL NOT NULL, payment_method TEXT NOT NULL DEFAULT 'Cash', received_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(invoice_id) REFERENCES invoices(id) ON DELETE CASCADE, FOREIGN KEY(received_by) REFERENCES users(id));
   CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, message TEXT, category TEXT DEFAULT 'General', read INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `)
@@ -62,6 +63,13 @@ db.exec(`
 const productColumns = db.pragma('table_info(products)') as { name: string }[]
 if (!productColumns.some((column) => column.name === 'image_url')) {
   db.exec('ALTER TABLE products ADD COLUMN image_url TEXT')
+}
+const invoiceColumns = db.pragma('table_info(invoices)') as { name: string }[]
+if (!invoiceColumns.some((column) => column.name === 'created_by')) {
+  db.exec('ALTER TABLE invoices ADD COLUMN created_by INTEGER REFERENCES users(id)')
+}
+if (!invoiceColumns.some((column) => column.name === 'notes')) {
+  db.exec('ALTER TABLE invoices ADD COLUMN notes TEXT')
 }
 
 const adminEmail = process.env.INITIAL_ADMIN_EMAIL || 'admin@hikkaduwaoptical.lk'
@@ -492,9 +500,10 @@ class ApiError extends Error {
 
 function getInvoice(invoiceId: number) {
   const invoice = db.prepare(`
-    SELECT i.*, c.name AS customer_name
+    SELECT i.*, c.name AS customer_name, u.name AS cashier_name
     FROM invoices i
     LEFT JOIN customers c ON c.id = i.customer_id
+    LEFT JOIN users u ON u.id = i.created_by
     WHERE i.id = ?
   `).get(invoiceId) as any
   if (!invoice) return undefined
@@ -504,12 +513,21 @@ function getInvoice(invoiceId: number) {
     WHERE invoice_id = ?
     ORDER BY id
   `).all(invoiceId)
+  invoice.payments = db.prepare(`
+    SELECT p.id, p.amount, p.payment_method, p.created_at, u.name AS received_by_name
+    FROM invoice_payments p
+    LEFT JOIN users u ON u.id = p.received_by
+    WHERE p.invoice_id = ?
+    ORDER BY p.id
+  `).all(invoiceId)
   return invoice
 }
 
 app.post('/api/invoices', (req, res) => {
   const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {}
-  const { customer_id, items = [], discount = 0, tax = 0, paid = 0, payment_method = 'Cash' } = body
+  const { customer_id, items = [], discount = 0, tax = 0, paid = 0, payment_method = 'Cash', notes = '' } = body
+  const createdBy = Number((req as AuthRequest).user?.id) || null
+  const cleanNotes = typeof notes === 'string' && notes.trim() ? notes.trim() : null
   if (!Array.isArray(items) || items.length === 0 || items.length > 100) {
     return res.status(400).json({ error: 'A sale must contain between 1 and 100 items' })
   }
@@ -588,13 +606,18 @@ app.post('/api/invoices', (req, res) => {
       }
 
       const invoiceNumber = `INV-${randomUUID().toUpperCase()}`
+      const method = String(payment_method || 'Cash')
       const status = paidAmount >= total ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid'
-      const result = db.prepare('INSERT INTO invoices (invoice_number,customer_id,subtotal,discount,tax,total,paid,payment_method,status) VALUES (?,?,?,?,?,?,?,?,?)')
-        .run(invoiceNumber, customerId, subtotal, discountAmount, taxAmount, total, paidAmount, String(payment_method || 'Cash'), status)
+      const result = db.prepare('INSERT INTO invoices (invoice_number,customer_id,created_by,subtotal,discount,tax,total,paid,payment_method,status,notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(invoiceNumber, customerId, createdBy, subtotal, discountAmount, taxAmount, total, paidAmount, method, status, cleanNotes)
       const invoiceId = Number(result.lastInsertRowid)
       for (const item of resolvedItems) {
         db.prepare('INSERT INTO invoice_items (invoice_id,product_id,description,quantity,unit_price) VALUES (?,?,?,?,?)')
           .run(invoiceId, item.productId, item.description, item.quantity, item.unitPrice)
+      }
+      if (paidAmount > 0) {
+        db.prepare('INSERT INTO invoice_payments (invoice_id,amount,payment_method,received_by) VALUES (?,?,?,?)')
+          .run(invoiceId, paidAmount, method, createdBy)
       }
       return invoiceId
     })
@@ -604,8 +627,39 @@ app.post('/api/invoices', (req, res) => {
     throw error
   }
 })
-app.get('/api/invoices', (_req, res) => {
-  res.json(db.prepare('SELECT i.*, c.name AS customer_name FROM invoices i LEFT JOIN customers c ON c.id=i.customer_id ORDER BY i.id DESC LIMIT 500').all())
+app.get('/api/invoices', (req, res) => {
+  const search = String(req.query.search || '').trim()
+  const status = String(req.query.status || '').trim()
+  const from = String(req.query.from || '').trim()
+  const to = String(req.query.to || '').trim()
+  const conditions: string[] = []
+  const params: unknown[] = []
+  if (search) {
+    conditions.push('(i.invoice_number LIKE ? OR COALESCE(c.name, \'\') LIKE ? OR COALESCE(i.payment_method, \'\') LIKE ? OR COALESCE(i.notes, \'\') LIKE ?)')
+    const like = `%${search}%`
+    params.push(like, like, like, like)
+  }
+  if (status && status !== 'All') {
+    conditions.push('i.status = ?')
+    params.push(status)
+  }
+  if (from) {
+    conditions.push('date(i.created_at) >= ?')
+    params.push(from)
+  }
+  if (to) {
+    conditions.push('date(i.created_at) <= ?')
+    params.push(to)
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''
+  res.json(db.prepare(`
+    SELECT i.*, c.name AS customer_name, u.name AS cashier_name
+    FROM invoices i
+    LEFT JOIN customers c ON c.id = i.customer_id
+    LEFT JOIN users u ON u.id = i.created_by
+    ${where}
+    ORDER BY i.id DESC
+  `).all(...params))
 })
 app.get('/api/invoices/:id', (req, res) => {
   const invoice = getInvoice(Number(req.params.id))
@@ -636,8 +690,12 @@ app.post('/api/invoices/:id/payments', (req, res) => {
 
       const newPaid = Number((invoice.paid + amount).toFixed(2))
       const newStatus = newPaid >= invoice.total ? 'Paid' : 'Partial'
+      const method = paymentMethod || invoice.payment_method || 'Cash'
+      const receivedBy = Number((req as AuthRequest).user?.id) || null
       db.prepare('UPDATE invoices SET paid = ?, status = ?, payment_method = ? WHERE id = ?')
-        .run(newPaid, newStatus, paymentMethod || invoice.payment_method || 'Cash', invoiceId)
+        .run(newPaid, newStatus, method, invoiceId)
+      db.prepare('INSERT INTO invoice_payments (invoice_id,amount,payment_method,received_by) VALUES (?,?,?,?)')
+        .run(invoiceId, amount, method, receivedBy)
       return invoiceId
     })()
     res.json(getInvoice(updatedId))
