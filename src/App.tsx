@@ -95,7 +95,11 @@ function PrintDialog({type,data,settings,onClose}:{type:'invoice'|'prescription'
       <article className={type==='invoice'?'print-sheet print-sheet--4in':'print-sheet'}>
         <header className="print-brand">
           <img src="/print-optical-logo.png" alt={businessName}/>
-          <h1>{businessName}</h1>
+          <div className="print-contact">
+            <p>Hikkaduwa Optical, Baddegama Road, Hikkaduwa, Sri Lanka.</p>
+            <p>hikkaduwaoptical@gmail.com</p>
+            <p>Contact Us: +94 77 714 3032 · +94 76 620 5611 · +94 71 893 7030</p>
+          </div>
         </header>
         {type==='invoice'?<>
           <h2>Invoice</h2>
