@@ -108,7 +108,7 @@ function PrintDialog({type,data,settings,onClose}:{type:'invoice'|'prescription'
             <p><strong>Date:</strong> {printDate(data.created_at)}</p>
             <p><strong>Customer:</strong> {data.customer_name||'Walk-in customer'}</p>
             <p><strong>Method:</strong> {data.payment_method||'Cash'}</p>
-            {data.cashier_name&&<p><strong>Cashier:</strong> {data.cashier_name}</p>}
+            <p><strong>Optician:</strong> Dhanushika Senarathna</p>
           </div>
           <table className="print-table"><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead>
             <tbody>{data.items?.map((item:Data,index:number)=><tr key={`${item.description}-${index}`}><td>{item.description}</td><td>{item.quantity}</td><td>{money(item.unit_price)}</td><td>{money(item.line_total)}</td></tr>)}</tbody>
