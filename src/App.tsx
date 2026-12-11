@@ -87,12 +87,12 @@ function PrintDialog({type,data,settings,onClose}:{type:'invoice'|'prescription'
   const money=(value:number)=>formatMoney(value,settings.currency)
   const businessName=settings.businessName||'Hikkaduwa Optical'
   return createPortal(<div className="print-modal-backdrop">
-    <div className="print-modal">
+    <div className={type==='invoice'?'print-modal print-modal--4in':'print-modal'}>
       <div className="print-actions">
         <button className="primary" onClick={()=>window.print()}><Printer size={17}/>Print {type}</button>
         <button className="secondary" onClick={onClose}><X size={17}/>Close</button>
       </div>
-      <article className="print-sheet">
+      <article className={type==='invoice'?'print-sheet print-sheet--4in':'print-sheet'}>
         <header className="print-brand">
           <img src="/print-optical-logo.png" alt={businessName}/>
           <h1>{businessName}</h1>
