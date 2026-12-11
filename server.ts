@@ -5,7 +5,9 @@ import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import path from 'node:path'
 import fs from 'node:fs'
+import os from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
 
 const envFile = path.join(process.cwd(), '.env')
 if (fs.existsSync(envFile)) process.loadEnvFile(envFile)
@@ -16,12 +18,20 @@ const jwtSecret = process.env.JWT_SECRET || 'development-only-change-before-prod
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET must be set in production')
 }
-app.use(cors())
+const corsOrigins = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map((origin) => origin.trim()).filter(Boolean)
+  : null
+app.use(cors({
+  origin: corsOrigins ?? (process.env.NODE_ENV === 'production' ? false : true),
+}))
 app.use(express.json({ limit: '5mb' }))
 
 const dataDir = path.join(process.cwd(), 'data')
-fs.mkdirSync(dataDir, { recursive: true })
-const db = new Database(path.join(dataDir, 'hikkaduwa-optical.sqlite'))
+const dbPath = process.env.DB_PATH || path.join(dataDir, 'hikkaduwa-optical.sqlite')
+if (dbPath !== ':memory:') {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+}
+const db = new Database(dbPath)
 db.pragma('journal_mode = WAL')
 db.pragma('foreign_keys = ON')
 
@@ -63,28 +73,76 @@ if (!admin) {
   db.prepare('INSERT OR IGNORE INTO settings (key,value) VALUES (?,?)').run('currency', 'LKR')
 }
 
+type AuthRequest = express.Request & { user: jwt.JwtPayload }
+
 function auth(req: express.Request, res: express.Response, next: express.NextFunction) {
   const token = req.headers.authorization?.replace(/^Bearer /, '')
   if (!token) return res.status(401).json({ error: 'Authentication required' })
   try {
-    ;(req as express.Request & { user: jwt.JwtPayload }).user = jwt.verify(token, jwtSecret) as jwt.JwtPayload
+    ;(req as AuthRequest).user = jwt.verify(token, jwtSecret) as jwt.JwtPayload
     next()
   } catch {
     res.status(401).json({ error: 'Invalid or expired session' })
   }
 }
 
+function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if ((req as AuthRequest).user?.role !== 'admin') {
+    return res.status(403).json({ error: 'Administrator access required' })
+  }
+  next()
+}
+
+const loginAttempts = new Map<string, { count: number; resetAt: number }>()
+const LOGIN_WINDOW_MS = 15 * 60_000
+const MAX_LOGIN_ATTEMPTS = 10
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true })
+})
+
 app.post('/api/auth/login', (req, res) => {
-  const { email, password } = req.body
+  const ip = req.ip || 'unknown'
+  const now = Date.now()
+  const attempt = loginAttempts.get(ip)
+  if (attempt && attempt.resetAt > now && attempt.count >= MAX_LOGIN_ATTEMPTS) {
+    return res.status(429).json({ error: 'Too many login attempts. Please try again in 15 minutes.' })
+  }
+
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : ''
+  const password = typeof req.body?.password === 'string' ? req.body.password : ''
   const user = db.prepare('SELECT * FROM users WHERE email = ? AND active = 1').get(email) as any
-  if (!user || !bcrypt.compareSync(password, user.password_hash)) return res.status(401).json({ error: 'Invalid email or password' })
+  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+    const nextCount = attempt && attempt.resetAt > now ? attempt.count + 1 : 1
+    loginAttempts.set(ip, { count: nextCount, resetAt: attempt && attempt.resetAt > now ? attempt.resetAt : now + LOGIN_WINDOW_MS })
+    return res.status(401).json({ error: 'Invalid email or password' })
+  }
+  loginAttempts.delete(ip)
   const token = jwt.sign({ id: user.id, name: user.name, email: user.email, role: user.role }, jwtSecret, { expiresIn: '12h' })
   res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } })
 })
 
 app.use('/api', auth)
 
-function tableRouter(table: string, allowed: string[], searchFields: string[] = []) {
+app.post('/api/auth/change-password', (req, res) => {
+  const userId = (req as AuthRequest).user.id
+  const currentPassword = typeof req.body?.current_password === 'string' ? req.body.current_password : ''
+  const newPassword = typeof req.body?.new_password === 'string' ? req.body.new_password : ''
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters' })
+  }
+  const user = db.prepare('SELECT id, password_hash FROM users WHERE id = ? AND active = 1').get(userId) as
+    | { id: number; password_hash: string }
+    | undefined
+  if (!user || !bcrypt.compareSync(currentPassword, user.password_hash)) {
+    return res.status(401).json({ error: 'Current password is incorrect' })
+  }
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(newPassword, 10), userId)
+  res.json({ message: 'Password updated' })
+})
+
+function tableRouter(table: string, allowed: string[], searchFields: string[] = [], adminWriteOnly = false) {
+  const writeMiddleware = adminWriteOnly ? [requireAdmin] : []
   app.get(`/api/${table}`, (req, res) => {
     const search = String(req.query.search || '').trim()
     if (search && searchFields.length) {
@@ -94,7 +152,7 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
     }
     res.json(db.prepare(`SELECT * FROM ${table} ORDER BY id DESC LIMIT 500`).all())
   })
-  app.post(`/api/${table}`, (req, res) => {
+  app.post(`/api/${table}`, ...writeMiddleware, (req, res) => {
     const keys = allowed.filter((key) => req.body[key] !== undefined)
     if (!keys.length) return res.status(400).json({ error: 'No valid fields supplied' })
     if (table === 'products' && !String(req.body.image_url || '').trim()) {
@@ -117,7 +175,7 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
     const result = db.prepare(`INSERT INTO ${table} (${cols}) VALUES (${placeholders})`).run(...values)
     res.status(201).json(db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(result.lastInsertRowid))
   })
-  app.put(`/api/${table}/:id`, (req, res) => {
+  app.put(`/api/${table}/:id`, ...writeMiddleware, (req, res) => {
     const keys = allowed.filter((key) => req.body[key] !== undefined)
     if (!keys.length) return res.status(400).json({ error: 'No valid fields supplied' })
     if (table === 'products') {
@@ -134,20 +192,27 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
     if (!row) return res.status(404).json({ error: 'Record not found' })
     res.json(row)
   })
-  app.delete(`/api/${table}/:id`, (req, res) => {
-    const result = db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(req.params.id)
-    if (!result.changes) return res.status(404).json({ error: 'Record not found' })
-    res.status(204).send()
+  app.delete(`/api/${table}/:id`, requireAdmin, (req, res) => {
+    try {
+      const result = db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(req.params.id)
+      if (!result.changes) return res.status(404).json({ error: 'Record not found' })
+      res.status(204).send()
+    } catch (error: any) {
+      if (error?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+        return res.status(409).json({ error: 'Cannot delete this record because it is linked to existing sales, orders, or prescriptions.' })
+      }
+      throw error
+    }
   })
 }
 
 tableRouter('customers', ['name','phone','email','address','date_of_birth','notes'], ['name','phone','email'])
-tableRouter('products', ['name','sku','category','brand','selling_price','cost_price','stock','reorder_level','status','image_url'], ['name','sku','brand','category'])
+tableRouter('products', ['name','sku','category','brand','selling_price','cost_price','stock','reorder_level','status','image_url'], ['name','sku','brand','category'], true)
 tableRouter('prescriptions', ['customer_id','right_sphere','right_cylinder','right_axis','right_add','left_sphere','left_cylinder','left_axis','left_add','pd','notes'])
 tableRouter('orders', ['customer_id','status','item_description','total','paid','due_date','notes'])
 tableRouter('appointments', ['customer_id','type','appointment_date','appointment_time','status','notes'])
-tableRouter('suppliers', ['name','contact_name','phone','email','address','notes'], ['name','contact_name','phone'])
-tableRouter('purchases', ['supplier_id','reference','status','total','purchase_date','notes'])
+tableRouter('suppliers', ['name','contact_name','phone','email','address','notes'], ['name','contact_name','phone'], true)
+tableRouter('purchases', ['supplier_id','reference','status','total','purchase_date','notes'], [], true)
 tableRouter('notifications', ['title','message','category','read'])
 
 app.get('/api/prescriptions/:id', (req, res) => {
@@ -169,19 +234,19 @@ app.get('/api/dashboard', (_req, res) => {
     products: scalar('SELECT COUNT(*) value FROM products'),
     orders: scalar("SELECT COUNT(*) value FROM orders WHERE status NOT IN ('Completed', 'Cancelled')"),
     appointments: db.prepare('SELECT COUNT(*) value FROM appointments WHERE appointment_date = ?').get(today).value,
-    lowStock: db.prepare('SELECT * FROM products WHERE stock <= reorder_level ORDER BY stock ASC LIMIT 8').all(),
-    salesToday: db.prepare("SELECT COALESCE(SUM(total),0) value FROM invoices WHERE substr(created_at,1,10) = ?").get(today).value,
+    lowStock: db.prepare("SELECT * FROM products WHERE status = 'active' AND stock <= reorder_level ORDER BY stock ASC LIMIT 8").all(),
+    salesToday: db.prepare("SELECT COALESCE(SUM(total),0) value FROM invoices WHERE status != 'Void' AND substr(created_at,1,10) = ?").get(today).value,
     outstanding: scalar(`
       SELECT
         COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
           FROM orders WHERE status NOT IN ('Completed', 'Cancelled')), 0)
         + COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
-          FROM invoices), 0) value
+          FROM invoices WHERE status != 'Void'), 0) value
     `),
   })
 })
 
-app.get('/api/reports', (req, res) => {
+app.get('/api/reports', requireAdmin, (req, res) => {
   const from = String(req.query.from || '')
   const to = String(req.query.to || '')
   const validDate = (value: string) => {
@@ -204,12 +269,12 @@ app.get('/api/reports', (req, res) => {
       COALESCE(SUM(paid), 0) AS collected,
       COALESCE(AVG(total), 0) AS average_sale
     FROM invoices
-    WHERE date(created_at) BETWEEN ? AND ?
+    WHERE status != 'Void' AND date(created_at) BETWEEN ? AND ?
   `).get(from, to) as { invoice_count: number; revenue: number; collected: number; average_sale: number }
   const previous = db.prepare(`
     SELECT COALESCE(SUM(total), 0) AS revenue
     FROM invoices
-    WHERE date(created_at) BETWEEN ? AND ?
+    WHERE status != 'Void' AND date(created_at) BETWEEN ? AND ?
   `).get(previousFrom, previousTo) as { revenue: number }
   const dailyRows = db.prepare(`
     SELECT date(created_at) AS date,
@@ -217,7 +282,7 @@ app.get('/api/reports', (req, res) => {
       COALESCE(SUM(total), 0) AS revenue,
       COALESCE(SUM(paid), 0) AS collected
     FROM invoices
-    WHERE date(created_at) BETWEEN ? AND ?
+    WHERE status != 'Void' AND date(created_at) BETWEEN ? AND ?
     GROUP BY date(created_at)
     ORDER BY date(created_at)
   `).all(from, to) as { date: string; invoice_count: number; revenue: number; collected: number }[]
@@ -231,7 +296,7 @@ app.get('/api/reports', (req, res) => {
       COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
         FROM orders WHERE status NOT IN ('Completed', 'Cancelled')), 0)
       + COALESCE((SELECT SUM(CASE WHEN total > paid THEN total - paid ELSE 0 END)
-        FROM invoices), 0) AS total
+        FROM invoices WHERE status != 'Void'), 0) AS total
   `).get() as { total: number }
   const operations = db.prepare(`
     SELECT
@@ -246,7 +311,7 @@ app.get('/api/reports', (req, res) => {
       COALESCE(SUM(ii.quantity * ii.unit_price), 0) AS revenue
     FROM invoice_items ii
     JOIN invoices i ON i.id = ii.invoice_id
-    WHERE date(i.created_at) BETWEEN ? AND ?
+    WHERE i.status != 'Void' AND date(i.created_at) BETWEEN ? AND ?
     GROUP BY ii.description
     ORDER BY units_sold DESC, revenue DESC
     LIMIT 10
@@ -262,7 +327,7 @@ app.get('/api/reports', (req, res) => {
     SELECT c.name, COUNT(i.id) AS invoice_count, COALESCE(SUM(i.total), 0) AS revenue
     FROM invoices i
     JOIN customers c ON c.id = i.customer_id
-    WHERE date(i.created_at) BETWEEN ? AND ?
+    WHERE i.status != 'Void' AND date(i.created_at) BETWEEN ? AND ?
     GROUP BY c.id
     ORDER BY revenue DESC
     LIMIT 5
@@ -282,9 +347,7 @@ app.get('/api/reports', (req, res) => {
   })
 })
 
-app.post('/api/dashboard/reset-financials', (req, res) => {
-  const user = (req as express.Request & { user: jwt.JwtPayload }).user
-  if (user.role !== 'admin') return res.status(403).json({ error: 'Administrator access required' })
+app.post('/api/dashboard/reset-financials', requireAdmin, (_req, res) => {
 
   const reset = db.transaction(() => {
     db.prepare('DELETE FROM invoices').run()
@@ -300,7 +363,7 @@ const productImageTypes = new Map([
   ['image/webp', 'webp'],
 ])
 
-app.post('/api/product-images', express.raw({ type: [...productImageTypes.keys()], limit: '5mb' }), async (req, res) => {
+app.post('/api/product-images', requireAdmin, express.raw({ type: [...productImageTypes.keys()], limit: '5mb' }), async (req, res) => {
   const contentType = String(req.headers['content-type'] || '').split(';')[0]
   if (!productImageTypes.has(contentType) || !Buffer.isBuffer(req.body) || req.body.length === 0) {
     return res.status(400).json({ error: 'Choose a JPEG, PNG, or WebP image' })
@@ -471,10 +534,69 @@ app.get('/api/invoices/:id', (req, res) => {
   res.json(invoice)
 })
 
+app.post('/api/invoices/:id/payments', (req, res) => {
+  const invoiceId = Number(req.params.id)
+  const amount = Number(req.body?.amount)
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ error: 'Payment amount must be greater than zero' })
+  }
+  const paymentMethod = typeof req.body?.payment_method === 'string' && req.body.payment_method.trim()
+    ? req.body.payment_method.trim()
+    : null
+
+  try {
+    const updatedId = db.transaction(() => {
+      const invoice = db.prepare('SELECT id, total, paid, status, payment_method FROM invoices WHERE id = ?').get(invoiceId) as
+        | { id: number; total: number; paid: number; status: string; payment_method: string | null }
+        | undefined
+      if (!invoice) throw new ApiError('Invoice not found', 404)
+      if (invoice.status === 'Void') throw new ApiError('Cannot record a payment on a voided invoice', 409)
+      const remaining = Number((invoice.total - invoice.paid).toFixed(2))
+      if (remaining <= 0) throw new ApiError('Invoice is already fully paid', 409)
+      if (amount > remaining) throw new ApiError(`Payment cannot exceed the remaining balance (${remaining.toFixed(2)})`, 400)
+
+      const newPaid = Number((invoice.paid + amount).toFixed(2))
+      const newStatus = newPaid >= invoice.total ? 'Paid' : 'Partial'
+      db.prepare('UPDATE invoices SET paid = ?, status = ?, payment_method = ? WHERE id = ?')
+        .run(newPaid, newStatus, paymentMethod || invoice.payment_method || 'Cash', invoiceId)
+      return invoiceId
+    })()
+    res.json(getInvoice(updatedId))
+  } catch (error) {
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    throw error
+  }
+})
+
+app.post('/api/invoices/:id/void', requireAdmin, (req, res) => {
+  const invoiceId = Number(req.params.id)
+  try {
+    const voidedId = db.transaction(() => {
+      const invoice = db.prepare('SELECT id, status FROM invoices WHERE id = ?').get(invoiceId) as
+        | { id: number; status: string }
+        | undefined
+      if (!invoice) throw new ApiError('Invoice not found', 404)
+      if (invoice.status === 'Void') throw new ApiError('Invoice is already voided', 409)
+
+      const items = db.prepare('SELECT product_id, quantity FROM invoice_items WHERE invoice_id = ? AND product_id IS NOT NULL').all(invoiceId) as
+        | { product_id: number; quantity: number }[]
+      for (const item of items) {
+        db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(item.quantity, item.product_id)
+      }
+      db.prepare("UPDATE invoices SET status = 'Void' WHERE id = ?").run(invoiceId)
+      return invoiceId
+    })()
+    res.json(getInvoice(voidedId))
+  } catch (error) {
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message })
+    throw error
+  }
+})
+
 app.get('/api/settings', (_req, res) => {
   res.json(Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map((row: any) => [row.key, row.value])))
 })
-app.put('/api/settings', (req, res) => {
+app.put('/api/settings', requireAdmin, (req, res) => {
   const transaction = db.transaction(() => {
     for (const [key, value] of Object.entries(req.body)) {
       db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value))
@@ -483,6 +605,92 @@ app.put('/api/settings', (req, res) => {
   transaction()
   res.json(req.body)
 })
-app.get('/api/users', (_req, res) => res.json(db.prepare('SELECT id,name,email,role,active,created_at FROM users ORDER BY id').all()))
 
-app.listen(port, () => console.log(`Hikkaduwa Optical API listening on http://localhost:${port}`))
+app.get('/api/users', requireAdmin, (_req, res) => {
+  res.json(db.prepare('SELECT id,name,email,role,active,created_at FROM users ORDER BY id').all())
+})
+
+app.post('/api/users', requireAdmin, (req, res) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : ''
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : ''
+  const password = typeof req.body?.password === 'string' ? req.body.password : ''
+  const role = req.body?.role === 'admin' ? 'admin' : 'staff'
+  if (!name || !email) return res.status(400).json({ error: 'Name and email are required' })
+  if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' })
+
+  try {
+    const result = db.prepare('INSERT INTO users (name,email,password_hash,role) VALUES (?,?,?,?)')
+      .run(name, email, bcrypt.hashSync(password, 10), role)
+    const user = db.prepare('SELECT id,name,email,role,active,created_at FROM users WHERE id = ?').get(result.lastInsertRowid)
+    res.status(201).json(user)
+  } catch (error: any) {
+    if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      return res.status(409).json({ error: 'An employee with this email already exists' })
+    }
+    throw error
+  }
+})
+
+app.put('/api/users/:id', requireAdmin, (req, res) => {
+  const targetId = Number(req.params.id)
+  const actorId = Number((req as AuthRequest).user.id)
+  const current = db.prepare('SELECT id,name,email,role,active FROM users WHERE id = ?').get(targetId) as
+    | { id: number; name: string; email: string; role: string; active: number }
+    | undefined
+  if (!current) return res.status(404).json({ error: 'Employee not found' })
+
+  const name = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : current.name
+  const role = req.body?.role === 'admin' || req.body?.role === 'staff' ? req.body.role : current.role
+  const active = req.body?.active === undefined ? current.active : (Number(req.body.active) ? 1 : 0)
+  const password = typeof req.body?.password === 'string' ? req.body.password : ''
+
+  if (targetId === actorId && (active === 0 || role !== 'admin')) {
+    return res.status(400).json({ error: 'You cannot deactivate or demote your own administrator account' })
+  }
+  if (password && password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters' })
+  }
+
+  db.prepare('UPDATE users SET name = ?, role = ?, active = ? WHERE id = ?').run(name, role, active, targetId)
+  if (password) {
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(password, 10), targetId)
+  }
+  res.json(db.prepare('SELECT id,name,email,role,active,created_at FROM users WHERE id = ?').get(targetId))
+})
+
+app.get('/api/backup', requireAdmin, async (_req, res) => {
+  const backupPath = path.join(os.tmpdir(), `hikkaduwa-optical-backup-${Date.now()}.sqlite`)
+  try {
+    await db.backup(backupPath)
+    const filename = `hikkaduwa-optical-${new Date().toISOString().slice(0, 10)}.sqlite`
+    res.download(backupPath, filename, () => {
+      fs.rmSync(backupPath, { force: true })
+    })
+  } catch (error) {
+    fs.rmSync(backupPath, { force: true })
+    throw error
+  }
+})
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' })
+})
+
+const distDir = path.join(process.cwd(), 'dist')
+const distIndex = path.join(distDir, 'index.html')
+if (fs.existsSync(distIndex)) {
+  app.use(express.static(distDir))
+  app.get('/{*splat}', (_req, res) => {
+    res.sendFile(distIndex)
+  })
+}
+
+export function resetLoginAttempts() {
+  loginAttempts.clear()
+}
+
+export { app, db }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  app.listen(port, () => console.log(`Hikkaduwa Optical API listening on http://localhost:${port}`))
+}
