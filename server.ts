@@ -179,8 +179,18 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
       : ['customer_id', 'supplier_id'].includes(key) && req.body[key] === ''
         ? null
         : req.body[key])
-    const result = db.prepare(`INSERT INTO ${table} (${cols}) VALUES (${placeholders})`).run(...values)
-    res.status(201).json(db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(result.lastInsertRowid))
+    try {
+      const result = db.prepare(`INSERT INTO ${table} (${cols}) VALUES (${placeholders})`).run(...values)
+      res.status(201).json(db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(result.lastInsertRowid))
+    } catch (error: any) {
+      if (error?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+        return res.status(400).json({ error: 'Selected customer or supplier does not exist.' })
+      }
+      if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        return res.status(409).json({ error: 'A record with this unique value already exists.' })
+      }
+      throw error
+    }
   })
   app.put(`/api/${table}/:id`, ...writeMiddleware, (req, res) => {
     const keys = allowed.filter((key) => req.body[key] !== undefined)
@@ -194,10 +204,20 @@ function tableRouter(table: string, allowed: string[], searchFields: string[] = 
       }
     }
     const values = keys.map((key) => (['customer_id', 'supplier_id'].includes(key) || (table === 'products' && key === 'sku')) && req.body[key] === '' ? null : req.body[key])
-    db.prepare(`UPDATE ${table} SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`).run(...values, req.params.id)
-    const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(req.params.id)
-    if (!row) return res.status(404).json({ error: 'Record not found' })
-    res.json(row)
+    try {
+      db.prepare(`UPDATE ${table} SET ${keys.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`).run(...values, req.params.id)
+      const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(req.params.id)
+      if (!row) return res.status(404).json({ error: 'Record not found' })
+      res.json(row)
+    } catch (error: any) {
+      if (error?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+        return res.status(400).json({ error: 'Selected customer or supplier does not exist.' })
+      }
+      if (error?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        return res.status(409).json({ error: 'A record with this unique value already exists.' })
+      }
+      throw error
+    }
   })
   app.delete(`/api/${table}/:id`, requireAdmin, (req, res) => {
     try {
