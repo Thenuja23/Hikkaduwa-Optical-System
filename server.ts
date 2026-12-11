@@ -6,6 +6,8 @@ import jwt from 'jsonwebtoken'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
+import https from 'node:https'
+import tls from 'node:tls'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 
@@ -421,6 +423,30 @@ const productImageTypes = new Map([
   ['image/webp', 'webp'],
 ])
 
+function postBinaryHttps(url: string, headers: Record<string, string>, body: Buffer): Promise<{ status: number; text: string }> {
+  const extraCaPath = process.env.NODE_EXTRA_CA_CERTS || process.env.SSL_CERT_FILE
+  const ca = extraCaPath && fs.existsSync(extraCaPath)
+    ? [...tls.rootCertificates, fs.readFileSync(extraCaPath, 'utf8')]
+    : undefined
+
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Length': String(body.length) },
+      ...(ca ? { ca } : {}),
+    }, (res) => {
+      const chunks: Buffer[] = []
+      res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+      res.on('end', () => {
+        resolve({ status: res.statusCode || 500, text: Buffer.concat(chunks).toString('utf8') })
+      })
+    })
+    req.on('error', reject)
+    req.write(body)
+    req.end()
+  })
+}
+
 app.post('/api/product-images', requireAdmin, express.raw({ type: [...productImageTypes.keys()], limit: '5mb' }), async (req, res) => {
   const contentType = String(req.headers['content-type'] || '').split(';')[0]
   if (!productImageTypes.has(contentType) || !Buffer.isBuffer(req.body) || req.body.length === 0) {
@@ -436,25 +462,20 @@ app.post('/api/product-images', requireAdmin, express.raw({ type: [...productIma
   const bucket = process.env.SUPABASE_STORAGE_BUCKET || 'product-images'
   const objectName = `${randomUUID()}.${productImageTypes.get(contentType)}`
   const objectPath = `${encodeURIComponent(bucket)}/${objectName}`
-  let storageResponse: Response
+  let storageResponse: { status: number; text: string }
   try {
-    storageResponse = await fetch(`${supabaseUrl}/storage/v1/object/${objectPath}`, {
-      method: 'POST',
-      headers: {
-        apikey: storageKey,
-        ...(storageKey.startsWith('eyJ') ? { Authorization: `Bearer ${storageKey}` } : {}),
-        'Content-Type': contentType,
-      },
-      body: req.body,
-    })
+    storageResponse = await postBinaryHttps(`${supabaseUrl}/storage/v1/object/${objectPath}`, {
+      apikey: storageKey,
+      ...(storageKey.startsWith('eyJ') ? { Authorization: `Bearer ${storageKey}` } : {}),
+      'Content-Type': contentType,
+    }, req.body)
   } catch (error) {
     console.error('Unable to reach Supabase Storage', error)
     return res.status(502).json({ error: 'Unable to reach Supabase Storage' })
   }
 
-  if (!storageResponse.ok) {
-    const details = await storageResponse.text()
-    console.error('Supabase Storage rejected product image upload', storageResponse.status, details)
+  if (storageResponse.status < 200 || storageResponse.status >= 300) {
+    console.error('Supabase Storage rejected product image upload', storageResponse.status, storageResponse.text)
     return res.status(502).json({ error: 'Supabase Storage could not save the product image' })
   }
 
